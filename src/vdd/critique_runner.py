@@ -5,10 +5,9 @@ This script simplifies invoking the Paranoia Agent from Claude Code skills,
 avoiding the need for inline `uv run python -c` invocations.
 
 Usage:
-    uv run python -m vdd.critique_runner file <path> [--context <ctx>]
-    uv run python -m vdd.critique_runner files <path1> <path2> ... [--context <ctx>]
-    uv run python -m vdd.critique_runner diff [--context <ctx>] [--staged]
-    uv run python -m vdd.critique_runner design <path> [--requirements <reqs>]
+    uv run python -m vdd.critique_runner <path> [<path> ...] [--context <ctx>]
+    uv run python -m vdd.critique_runner --diff [--context <ctx>] [--staged]
+    uv run python -m vdd.critique_runner --design <path> [--requirements <reqs>]
 """
 
 from __future__ import annotations
@@ -98,55 +97,59 @@ def write_output(result: CritiqueResult, output_path: Path) -> None:
     print(f"Review written to {output_path}", file=sys.stderr)
 
 
-def run_file(args: argparse.Namespace) -> int:
-    """Critique a single file."""
-    path = Path(args.file)
-    if not path.exists():
-        print(f"Error: {path} does not exist", file=sys.stderr)
-        return 1
-
-    agent = ParanoiaAgent(model=args.model)
-    result = agent.critique(
-        path.read_text(),
-        file_path=str(path),
-        context=args.context,
-    )
-
-    if args.output:
-        write_output(result, Path(args.output))
-    else:
-        print_result(result)
-    return 0
-
-
-def run_files(args: argparse.Namespace) -> int:
-    """Critique multiple files combined."""
+def run_code_review(args: argparse.Namespace) -> int:
+    """Critique one or more code files."""
     if not args.files:
-        print("No files to review", file=sys.stderr)
+        print("Error: no files specified", file=sys.stderr)
         return 1
 
-    parts = []
+    # Validate all files exist first
     for file_path in args.files:
         path = Path(file_path)
         if not path.exists():
             print(f"Error: {path} does not exist", file=sys.stderr)
             return 1
-        parts.append(f"# {path}\n{path.read_text()}")
 
-    combined = "\n\n".join(parts)
+    # Single file: simpler path
+    if len(args.files) == 1:
+        path = Path(args.files[0])
+        content = path.read_text()
 
-    # Rough token estimate: 1 char ≈ 0.25 tokens
-    # Gemini 2.0 Flash has ~1M token context, but prompt overhead reduces usable space
-    estimated_tokens = len(combined) // 4
-    if estimated_tokens > 800_000:  # Conservative limit
-        print(
-            f"Warning: Combined files (~{estimated_tokens} tokens) may exceed model limits",
-            file=sys.stderr,
+        # Check token limit even for single files
+        estimated_tokens = len(content) // 4
+        if estimated_tokens > 800_000:
+            print(
+                f"Warning: File (~{estimated_tokens} tokens) may exceed model limits",
+                file=sys.stderr,
+            )
+
+        agent = ParanoiaAgent(model=args.model)
+        result = agent.critique(
+            content,
+            file_path=str(path),
+            context=args.context,
         )
-        print("Consider reviewing files separately", file=sys.stderr)
+    else:
+        # Multiple files: combine with headers
+        parts = []
+        for file_path in args.files:
+            path = Path(file_path)
+            parts.append(f"# {path}\n{path.read_text()}")
 
-    agent = ParanoiaAgent(model=args.model)
-    result = agent.critique(combined, context=args.context)
+        combined = "\n\n".join(parts)
+
+        # Rough token estimate: 1 char ≈ 0.25 tokens
+        # Gemini 2.0 Flash has ~1M token context, but prompt overhead reduces usable space
+        estimated_tokens = len(combined) // 4
+        if estimated_tokens > 800_000:  # Conservative limit
+            print(
+                f"Warning: Combined files (~{estimated_tokens} tokens) may exceed model limits",
+                file=sys.stderr,
+            )
+            print("Consider reviewing files separately", file=sys.stderr)
+
+        agent = ParanoiaAgent(model=args.model)
+        result = agent.critique(combined, context=args.context)
 
     if args.output:
         write_output(result, Path(args.output))
@@ -196,7 +199,15 @@ def run_diff(args: argparse.Namespace) -> int:
 
 def run_design(args: argparse.Namespace) -> int:
     """Critique a design document."""
-    path = Path(args.file)
+    if not args.files:
+        print("Error: --design requires a file path", file=sys.stderr)
+        return 1
+
+    if len(args.files) > 1:
+        print("Error: --design accepts only one file", file=sys.stderr)
+        return 1
+
+    path = Path(args.files[0])
     if not path.exists():
         print(f"Error: {path} does not exist", file=sys.stderr)
         return 1
@@ -216,43 +227,57 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run Paranoia Agent critiques",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  %(prog)s src/foo.py                    # Review single file
+  %(prog)s src/foo.py src/bar.py         # Review multiple files
+  %(prog)s --diff                         # Review unstaged changes
+  %(prog)s --diff --staged                # Review staged changes
+  %(prog)s --design docs/arch.md          # Review design document
+        """,
     )
+
+    # Mode selection flags
+    parser.add_argument("--diff", action="store_true", help="Review git diff instead of files")
+    parser.add_argument("--design", action="store_true", help="Review as design document")
+    parser.add_argument("--staged", action="store_true", help="Review staged changes (requires --diff)")
+
+    # Common options
     parser.add_argument("--model", help="Gemini model override")
+    parser.add_argument("-c", "--context", help="Additional context or description")
+    parser.add_argument("-r", "--requirements", help="Original requirements (for --design)")
+    parser.add_argument("-o", "--output", help="Write markdown output to file")
 
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    # Single file
-    file_p = subparsers.add_parser("file", help="Critique a single file")
-    file_p.add_argument("file", help="File to critique")
-    file_p.add_argument("-c", "--context", help="Additional context")
-    file_p.add_argument("-o", "--output", help="Write markdown output to file")
-    file_p.set_defaults(func=run_file)
-
-    # Multiple files
-    files_p = subparsers.add_parser("files", help="Critique multiple files combined")
-    files_p.add_argument("files", nargs="+", help="Files to critique")
-    files_p.add_argument("-c", "--context", help="Additional context")
-    files_p.add_argument("-o", "--output", help="Write markdown output to file")
-    files_p.set_defaults(func=run_files)
-
-    # Diff
-    diff_p = subparsers.add_parser("diff", help="Critique git diff")
-    diff_p.add_argument("-c", "--context", help="Description of changes")
-    diff_p.add_argument("--staged", action="store_true", help="Staged changes only")
-    diff_p.add_argument("-o", "--output", help="Write markdown output to file")
-    diff_p.set_defaults(func=run_diff)
-
-    # Design
-    design_p = subparsers.add_parser("design", help="Critique a design document")
-    design_p.add_argument("file", help="Design document")
-    design_p.add_argument("-r", "--requirements", help="Original requirements")
-    design_p.add_argument("-o", "--output", help="Write markdown output to file")
-    design_p.set_defaults(func=run_design)
+    # File paths (positional)
+    parser.add_argument("files", nargs="*", help="Files to critique")
 
     args = parser.parse_args()
 
+    # Validate mode combinations
+    if args.diff and args.design:
+        print("Error: --diff and --design are mutually exclusive", file=sys.stderr)
+        return 1
+
+    if args.staged and not args.diff:
+        print("Error: --staged requires --diff", file=sys.stderr)
+        return 1
+
+    if args.requirements and not args.design:
+        print("Error: --requirements requires --design", file=sys.stderr)
+        return 1
+
+    # Route to appropriate handler
     try:
-        return args.func(args)
+        if args.diff:
+            return run_diff(args)
+        elif args.design:
+            return run_design(args)
+        elif args.files:
+            return run_code_review(args)
+        else:
+            print("Error: specify files to review or use --diff", file=sys.stderr)
+            parser.print_help(sys.stderr)
+            return 1
     except ParanoiaAgentError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

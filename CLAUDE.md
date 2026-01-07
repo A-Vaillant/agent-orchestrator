@@ -40,16 +40,16 @@ Use the `/critique` skill for streamlined adversarial review:
 
 ```bash
 # Single file
-uv run python -m vdd.critique_runner file <path> [-c "context"]
+uv run python -m vdd.critique_runner <path> [-c "context"]
 
 # Multiple files (combined review)
-uv run python -m vdd.critique_runner files <path1> <path2> ... [-c "context"]
+uv run python -m vdd.critique_runner <path1> <path2> ... [-c "context"]
 
 # Git diff
-uv run python -m vdd.critique_runner diff [-c "context"] [--staged]
+uv run python -m vdd.critique_runner --diff [-c "context"] [--staged]
 
 # Design document
-uv run python -m vdd.critique_runner design <path> [-r "requirements"]
+uv run python -m vdd.critique_runner --design <path> [-r "requirements"]
 ```
 
 #### Programmatic API
