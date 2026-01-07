@@ -16,36 +16,81 @@ You (Claude) are the **Builder**. Your code is reviewed by the **Paranoia Agent*
 
 ### Invoking the Paranoia Agent
 
+Use the `/critique` skill for streamlined adversarial review:
+
 ```bash
-# Review a file
-uv run python -c "
-from src.vdd import ParanoiaAgent
+# Review a single file
+/critique path/to/file.py
+
+# Review multiple files together
+/critique src/module_a.py src/module_b.py tests/test_module.py
+
+# Review current git diff (unstaged changes)
+/critique --diff
+
+# Review staged changes
+/critique --diff --staged
+
+# Review a design document
+# Note: Currently only supports file path. To pass requirements, use CLI directly.
+/critique --design docs/architecture.md
+```
+
+#### Underlying CLI (for manual invocation)
+
+```bash
+# Single file
+uv run python -m vdd.critique_runner file <path> [-c "context"]
+
+# Multiple files (combined review)
+uv run python -m vdd.critique_runner files <path1> <path2> ... [-c "context"]
+
+# Git diff
+uv run python -m vdd.critique_runner diff [-c "context"] [--staged]
+
+# Design document
+uv run python -m vdd.critique_runner design <path> [-r "requirements"]
+```
+
+#### Programmatic API
+
+```python
+from pathlib import Path
+import subprocess
+from src.vdd import ParanoiaAgent, ParanoiaAgentError
+
 agent = ParanoiaAgent()
-result = agent.critique(open('path/to/file.py').read(), file_path='path/to/file.py')
-print(result.raw_response)
-print(f'\nScore: {result.score}/10')
-print(f'Hallucinated: {result.hallucinated}')
-"
+
+# Review code
+try:
+    code_path = Path('path/to/file.py')
+    result = agent.critique(
+        code_path.read_text(),
+        file_path=str(code_path),
+        context='Optional context'
+    )
+    print(result.raw_response)
+    print(f'Score: {result.score}/10')
+    print(f'Hallucinated: {result.hallucinated}')
+except FileNotFoundError as e:
+    print(f"Error: {e}")
+except ParanoiaAgentError as e:
+    print(f"Critique failed: {e}")
 
 # Review a diff
-uv run python -c "
-from src.vdd import ParanoiaAgent
-import subprocess
-diff = subprocess.run(['git', 'diff'], capture_output=True, text=True).stdout
-agent = ParanoiaAgent()
-result = agent.critique_diff(diff, context='Description of changes')
-print(result.raw_response)
-"
+proc = subprocess.run(['git', 'diff'], capture_output=True, text=True)
+if proc.returncode == 0 and proc.stdout.strip():
+    result = agent.critique_diff(proc.stdout, context='Description of changes')
+else:
+    print("No diff available or git command failed")
 
 # Review a design
-uv run python -c "
-from src.vdd import ParanoiaAgent
-agent = ParanoiaAgent()
-result = agent.critique_design('''
-<design document here>
-''', requirements='Original requirements')
-print(result.raw_response)
-"
+design_path = Path('docs/architecture.md')
+if design_path.exists():
+    result = agent.critique_design(
+        design_path.read_text(),
+        requirements='Original requirements'
+    )
 ```
 
 ### Using Chainlink
