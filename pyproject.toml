@@ -10,7 +10,8 @@ dependencies = []
 dev = ["pytest>=8.0"]
 
 [project.scripts]
-vdd = "src.vdd.cli:main"
+# Console script for global installation via `uv tool install vdd`
+vdd-critique = "vdd.critique_runner:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -1,7 +1,7 @@
 ---
 name: critique
 description: Run the Paranoia Agent (Gemini) as an adversarial code reviewer. Invoked via /critique.
-allowed-tools: Bash(uv run python -m vdd.critique_runner:*), Read, Glob
+allowed-tools: Bash(vdd-critique:*), Read, Glob
 user-invocable: true
 ---
 
@@ -36,17 +36,43 @@ Loop terminates when:
 
 ```bash
 # Single file
-uv run python -m vdd.critique_runner file <path> [-c "context"]
+vdd-critique file <path> [-c "context"]
 
 # Multiple files (combined review)
-uv run python -m vdd.critique_runner files <path1> <path2> ... [-c "context"]
+vdd-critique files <path1> <path2> ... [-c "context"]
 
 # Git diff
-uv run python -m vdd.critique_runner diff [-c "context"] [--staged]
+vdd-critique diff [-c "context"] [--staged]
 
 # Design document
-uv run python -m vdd.critique_runner design <path> [-r "requirements"]
+vdd-critique design <path> [-r "requirements"]
 ```
+
+## Installation
+
+The `vdd-critique` command must be installed globally via `uv tool install`.
+
+**From source repository:**
+```bash
+# Clone or navigate to the vdd project directory, then:
+uv tool install .
+```
+
+**From built wheel:**
+```bash
+# Build the package first
+uv build
+
+# Install the built wheel (ensure dist/ contains only current version)
+uv tool install dist/vdd-*.whl
+```
+
+After installation, update your shell PATH:
+```bash
+uv tool update-shell
+```
+
+Restart your terminal for the change to take effect.
 
 ## Result Interpretation
 
