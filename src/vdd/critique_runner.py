@@ -148,6 +148,17 @@ def main() -> int:
     except ParanoiaAgentError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        if "git" in str(e).lower():
+            print("Hint: Ensure git is installed and in your PATH", file=sys.stderr)
+        return 1
+    except PermissionError as e:
+        print(f"Error: Permission denied - {e}", file=sys.stderr)
+        return 1
+    except UnicodeDecodeError as e:
+        print(f"Error: Unable to read file as text - {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

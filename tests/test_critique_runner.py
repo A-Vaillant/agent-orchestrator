@@ -225,3 +225,50 @@ class TestMain:
                 assert result == 1
                 captured = capsys.readouterr()
                 assert "API failed" in captured.err
+
+    def test_file_not_found_error_caught_and_printed(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "file", "test.py"]):
+            with patch.object(critique_runner, "run_file") as mock_run:
+                mock_run.side_effect = FileNotFoundError("No such file or directory")
+
+                result = critique_runner.main()
+
+                assert result == 1
+                captured = capsys.readouterr()
+                assert "No such file or directory" in captured.err
+
+    def test_file_not_found_git_shows_hint(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "diff"]):
+            with patch.object(critique_runner, "run_diff") as mock_run:
+                mock_run.side_effect = FileNotFoundError("[Errno 2] No such file: 'git'")
+
+                result = critique_runner.main()
+
+                assert result == 1
+                captured = capsys.readouterr()
+                assert "git" in captured.err.lower()
+                assert "PATH" in captured.err
+
+    def test_permission_error_caught_and_printed(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "file", "test.py"]):
+            with patch.object(critique_runner, "run_file") as mock_run:
+                mock_run.side_effect = PermissionError("Permission denied")
+
+                result = critique_runner.main()
+
+                assert result == 1
+                captured = capsys.readouterr()
+                assert "Permission denied" in captured.err
+
+    def test_unicode_decode_error_caught_and_printed(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "file", "test.py"]):
+            with patch.object(critique_runner, "run_file") as mock_run:
+                mock_run.side_effect = UnicodeDecodeError(
+                    "utf-8", b"\xff", 0, 1, "invalid start byte"
+                )
+
+                result = critique_runner.main()
+
+                assert result == 1
+                captured = capsys.readouterr()
+                assert "Unable to read file as text" in captured.err
