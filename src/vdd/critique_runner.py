@@ -53,6 +53,10 @@ def run_file(args: argparse.Namespace) -> int:
 
 def run_files(args: argparse.Namespace) -> int:
     """Critique multiple files combined."""
+    if not args.files:
+        print("No files to review", file=sys.stderr)
+        return 1
+
     parts = []
     for file_path in args.files:
         path = Path(file_path)
@@ -62,6 +66,17 @@ def run_files(args: argparse.Namespace) -> int:
         parts.append(f"# {path}\n{path.read_text()}")
 
     combined = "\n\n".join(parts)
+
+    # Rough token estimate: 1 char ≈ 0.25 tokens
+    # Gemini 2.0 Flash has ~1M token context, but prompt overhead reduces usable space
+    estimated_tokens = len(combined) // 4
+    if estimated_tokens > 800_000:  # Conservative limit
+        print(
+            f"Warning: Combined files (~{estimated_tokens} tokens) may exceed model limits",
+            file=sys.stderr,
+        )
+        print("Consider reviewing files separately", file=sys.stderr)
+
     agent = ParanoiaAgent(model=args.model)
     result = agent.critique(combined, context=args.context)
     print_result(result)
@@ -70,28 +85,37 @@ def run_files(args: argparse.Namespace) -> int:
 
 def run_diff(args: argparse.Namespace) -> int:
     """Critique git diff."""
-    # Verify we're in a git repository
-    check = subprocess.run(
-        ["git", "rev-parse", "--git-dir"],
-        capture_output=True,
-        text=True,
-    )
-    if check.returncode != 0:
-        print("Error: not a git repository", file=sys.stderr)
+    try:
+        # Verify we're in a git repository
+        check = subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            capture_output=True,
+            text=True,
+        )
+        if check.returncode != 0:
+            print("Error: not a git repository", file=sys.stderr)
+            return 1
+
+        cmd = ["git", "diff", "--staged"] if args.staged else ["git", "diff"]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+
+        if proc.returncode != 0:
+            print(f"Error: git diff failed: {proc.stderr}", file=sys.stderr)
+            return 1
+
+        diff = proc.stdout
+        if not diff.strip():
+            print("No changes to review", file=sys.stderr)
+            return 1
+
+        agent = ParanoiaAgent(model=args.model)
+        result = agent.critique_diff(diff, context=args.context)
+        print_result(result)
+        return 0
+    except FileNotFoundError:
+        print("Error: git executable not found", file=sys.stderr)
+        print("Hint: Ensure git is installed and in your PATH", file=sys.stderr)
         return 1
-
-    cmd = ["git", "diff", "--staged"] if args.staged else ["git", "diff"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    diff = proc.stdout
-
-    if not diff.strip():
-        print("No changes to review", file=sys.stderr)
-        return 1
-
-    agent = ParanoiaAgent(model=args.model)
-    result = agent.critique_diff(diff, context=args.context)
-    print_result(result)
-    return 0
 
 
 def run_design(args: argparse.Namespace) -> int:

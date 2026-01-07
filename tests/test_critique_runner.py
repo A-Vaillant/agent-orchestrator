@@ -72,6 +72,46 @@ class TestRunFiles:
         captured = capsys.readouterr()
         assert "does not exist" in captured.err
 
+    def test_empty_files_list_returns_error(self, capsys) -> None:
+        """Test that an empty files list exits gracefully."""
+        args = MagicMock()
+        args.files = []
+        args.model = None
+        args.context = None
+
+        result = critique_runner.run_files(args)
+
+        assert result == 1
+        captured = capsys.readouterr()
+        assert "No files to review" in captured.err
+
+    def test_large_combined_files_show_warning(self, tmp_path: Path, capsys) -> None:
+        # Create file large enough to trigger warning (>3.2M chars for >800k tokens)
+        large_content = "x" * 3_300_000
+        file1 = tmp_path / "large.py"
+        file1.write_text(large_content)
+
+        args = MagicMock()
+        args.files = [str(file1)]
+        args.model = None
+        args.context = None
+
+        mock_result = MagicMock()
+        mock_result.raw_response = "response"
+        mock_result.score = 8
+        mock_result.hallucinated = False
+        mock_result.the_bad = []
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique.return_value = mock_result
+
+            result = critique_runner.run_files(args)
+
+            assert result == 0
+            captured = capsys.readouterr()
+            assert "may exceed model limits" in captured.err
+
     def test_combines_files_with_headers(self, tmp_path: Path) -> None:
         file1 = tmp_path / "a.py"
         file1.write_text("# file a")
@@ -106,6 +146,22 @@ class TestRunFiles:
 class TestRunDiff:
     """Tests for the 'diff' subcommand."""
 
+    def test_git_not_found_returns_error(self, capsys) -> None:
+        args = MagicMock()
+        args.staged = False
+        args.context = None
+        args.model = None
+
+        with patch("src.vdd.critique_runner.subprocess.run") as mock_run:
+            mock_run.side_effect = FileNotFoundError("[Errno 2] No such file or directory: 'git'")
+
+            result = critique_runner.run_diff(args)
+
+            assert result == 1
+            captured = capsys.readouterr()
+            assert "git executable not found" in captured.err
+            assert "PATH" in captured.err
+
     def test_not_a_git_repo_returns_error(self, capsys) -> None:
         args = MagicMock()
         args.staged = False
@@ -120,6 +176,27 @@ class TestRunDiff:
             assert result == 1
             captured = capsys.readouterr()
             assert "not a git repository" in captured.err
+
+    def test_git_diff_failure_returns_error(self, capsys) -> None:
+        args = MagicMock()
+        args.staged = False
+        args.context = None
+        args.model = None
+
+        with patch("src.vdd.critique_runner.subprocess.run") as mock_run:
+            # First call: git rev-parse succeeds
+            # Second call: git diff fails
+            mock_run.side_effect = [
+                MagicMock(returncode=0),
+                MagicMock(returncode=128, stdout="", stderr="fatal: bad revision"),
+            ]
+
+            result = critique_runner.run_diff(args)
+
+            assert result == 1
+            captured = capsys.readouterr()
+            assert "git diff failed" in captured.err
+            assert "bad revision" in captured.err
 
     def test_no_changes_returns_error(self, capsys) -> None:
         args = MagicMock()
@@ -168,6 +245,11 @@ class TestRunDiff:
                 diff_call = mock_run.call_args_list[1]
                 assert "--staged" in diff_call[0][0]
 
+                # Assert diff content was passed to agent
+                mock_agent.critique_diff.assert_called_once()
+                call_args = mock_agent.critique_diff.call_args
+                assert call_args[0][0] == "+new line"
+
 
 class TestRunDesign:
     """Tests for the 'design' subcommand."""
@@ -215,10 +297,14 @@ class TestRunDesign:
 class TestMain:
     """Tests for main() entry point and error handling."""
 
-    def test_paranoia_agent_error_caught_and_printed(self, capsys) -> None:
-        with patch("sys.argv", ["critique_runner", "file", "test.py"]):
-            with patch.object(critique_runner, "run_file") as mock_run:
-                mock_run.side_effect = ParanoiaAgentError("API failed")
+    def test_paranoia_agent_error_caught_and_printed(self, tmp_path: Path, capsys) -> None:
+        test_file = tmp_path / "test.py"
+        test_file.write_text("def foo(): pass")
+
+        with patch("sys.argv", ["critique_runner", "file", str(test_file)]):
+            with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+                mock_agent = mock_agent_cls.return_value
+                mock_agent.critique.side_effect = ParanoiaAgentError("API failed")
 
                 result = critique_runner.main()
 
