@@ -1,0 +1,227 @@
+"""Tests for the critique_runner CLI."""
+
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+
+import pytest
+
+from src.vdd import critique_runner
+from src.vdd.paranoia_agent import ParanoiaAgentError
+
+
+class TestRunFile:
+    """Tests for the 'file' subcommand."""
+
+    def test_file_not_found_returns_error(self, tmp_path: Path, capsys) -> None:
+        args = MagicMock()
+        args.file = str(tmp_path / "nonexistent.py")
+        args.model = None
+        args.context = None
+
+        result = critique_runner.run_file(args)
+
+        assert result == 1
+        captured = capsys.readouterr()
+        assert "does not exist" in captured.err
+
+    def test_file_calls_agent_with_content(self, tmp_path: Path) -> None:
+        test_file = tmp_path / "test.py"
+        test_file.write_text("def foo(): pass")
+
+        args = MagicMock()
+        args.file = str(test_file)
+        args.model = None
+        args.context = "test context"
+
+        mock_result = MagicMock()
+        mock_result.raw_response = "response"
+        mock_result.score = 7
+        mock_result.hallucinated = False
+        mock_result.the_bad = ["issue"]
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique.return_value = mock_result
+
+            result = critique_runner.run_file(args)
+
+            assert result == 0
+            mock_agent.critique.assert_called_once()
+            call_kwargs = mock_agent.critique.call_args
+            assert "def foo(): pass" in call_kwargs[0][0]
+            assert call_kwargs[1]["context"] == "test context"
+
+
+class TestRunFiles:
+    """Tests for the 'files' subcommand."""
+
+    def test_one_file_missing_returns_error(self, tmp_path: Path, capsys) -> None:
+        existing = tmp_path / "exists.py"
+        existing.write_text("# exists")
+
+        args = MagicMock()
+        args.files = [str(existing), str(tmp_path / "missing.py")]
+        args.model = None
+        args.context = None
+
+        result = critique_runner.run_files(args)
+
+        assert result == 1
+        captured = capsys.readouterr()
+        assert "does not exist" in captured.err
+
+    def test_combines_files_with_headers(self, tmp_path: Path) -> None:
+        file1 = tmp_path / "a.py"
+        file1.write_text("# file a")
+        file2 = tmp_path / "b.py"
+        file2.write_text("# file b")
+
+        args = MagicMock()
+        args.files = [str(file1), str(file2)]
+        args.model = None
+        args.context = None
+
+        mock_result = MagicMock()
+        mock_result.raw_response = "response"
+        mock_result.score = 8
+        mock_result.hallucinated = False
+        mock_result.the_bad = []
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique.return_value = mock_result
+
+            result = critique_runner.run_files(args)
+
+            assert result == 0
+            call_args = mock_agent.critique.call_args[0][0]
+            assert f"# {file1}" in call_args
+            assert "# file a" in call_args
+            assert f"# {file2}" in call_args
+            assert "# file b" in call_args
+
+
+class TestRunDiff:
+    """Tests for the 'diff' subcommand."""
+
+    def test_not_a_git_repo_returns_error(self, capsys) -> None:
+        args = MagicMock()
+        args.staged = False
+        args.context = None
+        args.model = None
+
+        with patch("src.vdd.critique_runner.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
+
+            result = critique_runner.run_diff(args)
+
+            assert result == 1
+            captured = capsys.readouterr()
+            assert "not a git repository" in captured.err
+
+    def test_no_changes_returns_error(self, capsys) -> None:
+        args = MagicMock()
+        args.staged = False
+        args.context = None
+        args.model = None
+
+        with patch("src.vdd.critique_runner.subprocess.run") as mock_run:
+            # First call: git rev-parse succeeds
+            # Second call: git diff returns empty
+            mock_run.side_effect = [
+                MagicMock(returncode=0),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+
+            result = critique_runner.run_diff(args)
+
+            assert result == 1
+            captured = capsys.readouterr()
+            assert "No changes to review" in captured.err
+
+    def test_staged_flag_uses_staged_diff(self) -> None:
+        args = MagicMock()
+        args.staged = True
+        args.context = None
+        args.model = None
+
+        mock_result = MagicMock()
+        mock_result.raw_response = "response"
+        mock_result.score = 7
+        mock_result.hallucinated = False
+        mock_result.the_bad = []
+
+        with patch("src.vdd.critique_runner.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0),
+                MagicMock(returncode=0, stdout="+new line", stderr=""),
+            ]
+            with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+                mock_agent = mock_agent_cls.return_value
+                mock_agent.critique_diff.return_value = mock_result
+
+                critique_runner.run_diff(args)
+
+                # Check git diff --staged was called
+                diff_call = mock_run.call_args_list[1]
+                assert "--staged" in diff_call[0][0]
+
+
+class TestRunDesign:
+    """Tests for the 'design' subcommand."""
+
+    def test_file_not_found_returns_error(self, tmp_path: Path, capsys) -> None:
+        args = MagicMock()
+        args.file = str(tmp_path / "nonexistent.md")
+        args.model = None
+        args.requirements = None
+
+        result = critique_runner.run_design(args)
+
+        assert result == 1
+        captured = capsys.readouterr()
+        assert "does not exist" in captured.err
+
+    def test_design_calls_agent_with_requirements(self, tmp_path: Path) -> None:
+        design_file = tmp_path / "design.md"
+        design_file.write_text("# Architecture\n\nOverview...")
+
+        args = MagicMock()
+        args.file = str(design_file)
+        args.model = None
+        args.requirements = "Must handle 1M users"
+
+        mock_result = MagicMock()
+        mock_result.raw_response = "response"
+        mock_result.score = 6
+        mock_result.hallucinated = False
+        mock_result.the_bad = []
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique_design.return_value = mock_result
+
+            result = critique_runner.run_design(args)
+
+            assert result == 0
+            mock_agent.critique_design.assert_called_once()
+            call_args = mock_agent.critique_design.call_args
+            assert "# Architecture" in call_args[0][0]
+            assert call_args[1]["requirements"] == "Must handle 1M users"
+
+
+class TestMain:
+    """Tests for main() entry point and error handling."""
+
+    def test_paranoia_agent_error_caught_and_printed(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "file", "test.py"]):
+            with patch.object(critique_runner, "run_file") as mock_run:
+                mock_run.side_effect = ParanoiaAgentError("API failed")
+
+                result = critique_runner.main()
+
+                assert result == 1
+                captured = capsys.readouterr()
+                assert "API failed" in captured.err

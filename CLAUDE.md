@@ -52,6 +52,7 @@ print(result.raw_response)
 
 ```bash
 # Start a session
+# NOTE: Do this before starting any work!
 chainlink session start
 
 # Create issues from decomposition
