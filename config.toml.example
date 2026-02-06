@@ -1,0 +1,19 @@
+# VDD Configuration
+# Copy this file to ~/.config/vdd/config.toml and configure your settings
+
+[openrouter]
+# API key for OpenRouter (optional if OPENROUTER_API_KEY env var is set)
+# Get your key at: https://openrouter.ai/keys
+# api_key = "sk-or-v1-..."
+
+# Default model to use for critiques (optional, can override with --model flag)
+# Browse models at: https://openrouter.ai/models
+# Examples:
+#   - anthropic/claude-3.5-sonnet
+#   - anthropic/claude-3-opus
+#   - google/gemini-flash-1.5
+#   - meta-llama/llama-3.1-70b-instruct
+# default_model = "anthropic/claude-3.5-sonnet"
+
+# Timeout for API requests in seconds (optional, defaults to 120)
+# timeout = 120

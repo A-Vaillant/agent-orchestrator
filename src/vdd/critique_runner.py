@@ -78,9 +78,6 @@ def format_result_markdown(result: CritiqueResult) -> str:
 
 def print_result(result: CritiqueResult) -> None:
     """Print critique result in a consistent format."""
-    print(result.raw_response)
-    print()
-    print("=" * 60)
     print(f"Score: {result.score}/10")
     print(f"Hallucinated: {result.hallucinated}")
     print()
@@ -243,7 +240,10 @@ Examples:
     parser.add_argument("--staged", action="store_true", help="Review staged changes (requires --diff)")
 
     # Common options
-    parser.add_argument("--model", help="Gemini model override")
+    parser.add_argument(
+        "--model",
+        help="Model to use (e.g., anthropic/claude-3.5-sonnet). Overrides config default.",
+    )
     parser.add_argument("-c", "--context", help="Additional context or description")
     parser.add_argument("-r", "--requirements", help="Original requirements (for --design)")
     parser.add_argument("-o", "--output", help="Write markdown output to file")

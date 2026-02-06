@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from dataclasses import dataclass
+
+from vdd.config import ConfigError, get_api_key, get_default_model, get_timeout
+from vdd.openrouter_client import OpenRouterClient, OpenRouterError
 
 
 class ParanoiaAgentError(Exception):
@@ -91,26 +93,45 @@ IMPORTANT: You MUST respond with a JSON object in this exact format:
 
 
 class ParanoiaAgent:
-    """Invokes Gemini as the adversarial reviewer.
+    """Adversarial code reviewer using OpenRouter API.
 
-    Design note: This class uses the `gemini` CLI directly rather than abstracting
-    to an LLMClient interface. This is intentional (YAGNI). The CLI provides OAuth
-    authentication out of the box and handles credential management. If we need
-    alternative backends (SDK, other models), we can extract an interface then.
-    Until that need materializes, the indirection adds complexity without benefit.
+    Supports any model available on OpenRouter (Claude, GPT-4, Gemini, etc.).
+    API key from OPENROUTER_API_KEY env var or ~/.config/vdd/config.toml.
     """
-
-    DEFAULT_TIMEOUT = 120
 
     def __init__(self, model: str | None = None, timeout: int | None = None):
         """Initialize the Paranoia Agent.
 
         Args:
-            model: Gemini model to use. None uses CLI default.
-            timeout: Request timeout in seconds. None uses DEFAULT_TIMEOUT.
+            model: Model to use (e.g., "anthropic/claude-3.5-sonnet").
+                   If None, uses default_model from config.
+            timeout: Request timeout in seconds. If None, uses config or 120s.
+
+        Raises:
+            ParanoiaAgentError: If no model specified and no default configured,
+                               or if API key not found.
         """
-        self.model = model
-        self.timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
+        # Load configuration
+        try:
+            api_key = get_api_key()
+            config_timeout = get_timeout()
+            default_model = get_default_model()
+        except ConfigError as e:
+            raise ParanoiaAgentError(str(e)) from e
+
+        # Determine model to use
+        self.model = model or default_model
+        if not self.model:
+            raise ParanoiaAgentError(
+                "No model specified. Provide --model flag or set default_model "
+                "in ~/.config/vdd/config.toml"
+            )
+
+        # Determine timeout
+        self.timeout = timeout if timeout is not None else config_timeout
+
+        # Initialize client
+        self.client = OpenRouterClient(api_key=api_key, timeout=self.timeout)
 
     def critique(
         self,
@@ -130,7 +151,7 @@ class ParanoiaAgent:
         """
         user_prompt = self._build_prompt(code, context, file_path)
 
-        response = self._call_gemini(user_prompt)
+        response = self._call_llm(user_prompt)
         return self._parse_response(response)
 
     def critique_diff(
@@ -158,7 +179,7 @@ class ParanoiaAgent:
 
 {prompt}"""
 
-        response = self._call_gemini(prompt)
+        response = self._call_llm(prompt)
         return self._parse_response(response)
 
     def critique_design(
@@ -185,7 +206,7 @@ class ParanoiaAgent:
 
 {prompt}"""
 
-        response = self._call_gemini(prompt)
+        response = self._call_llm(prompt)
         return self._parse_response(response)
 
     @staticmethod
@@ -217,67 +238,30 @@ class ParanoiaAgent:
 
         return "\n\n".join(parts)
 
-    def _call_gemini(self, prompt: str) -> str:
-        """Call Gemini via the gemini CLI (OAuth-authenticated).
+    def _call_llm(self, prompt: str) -> str:
+        """Call LLM via OpenRouter API.
 
         Args:
-            prompt: The prompt to send
+            prompt: The user prompt to send
 
         Raises:
-            ParanoiaAgentError: If CLI not found, times out, or returns non-zero
+            ParanoiaAgentError: If API call fails
         """
-        full_prompt = f"{SYSTEM_PROMPT}\n\n---\n\n{prompt}"
-
-        cmd = ["gemini", "-o", "json"]
-        if self.model:
-            cmd.extend(["-m", self.model])
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ]
 
         try:
-            result = subprocess.run(
-                cmd,
-                input=full_prompt,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
+            return self.client.chat_completion(
+                model=self.model,
+                messages=messages,
             )
-        except FileNotFoundError as e:
+        except OpenRouterError as e:
             raise ParanoiaAgentError(
-                "gemini CLI not found in PATH. Install it or check your PATH.",
+                f"OpenRouter API call failed: {e}",
                 stderr=str(e),
             ) from e
-        except subprocess.TimeoutExpired as e:
-            raise ParanoiaAgentError(
-                f"Gemini CLI timed out after {self.timeout}s",
-                stderr=str(e),
-            ) from e
-
-        if result.returncode != 0:
-            raise ParanoiaAgentError(
-                "Gemini CLI call failed",
-                exit_code=result.returncode,
-                stderr=result.stderr,
-                prompt=full_prompt[:500],
-            )
-
-        # Parse CLI JSON wrapper to extract model response.
-        # FRAGILITY NOTE: This assumes `gemini -o json` returns {"response": "..."}.
-        # If the CLI changes its schema, this will fail - and that's intentional.
-        # We want to break fast and loud rather than silently pass garbage.
-        try:
-            cli_response = json.loads(result.stdout)
-        except json.JSONDecodeError as e:
-            raise ParanoiaAgentError(
-                f"CLI output is not valid JSON: {e}",
-                stderr=result.stdout[:500],
-            ) from e
-
-        if "response" not in cli_response:
-            raise ParanoiaAgentError(
-                "CLI JSON missing 'response' key - schema may have changed",
-                stderr=result.stdout[:500],
-            )
-
-        return cli_response["response"]
 
     def _parse_response(self, response: str) -> CritiqueResult:
         """Parse the response into structured critique.
