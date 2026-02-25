@@ -4,52 +4,41 @@ This project implements Verification-Driven Development via Iterative Adversaria
 
 ## The Process
 
-You (Claude) are the **Builder**. Your code is reviewed by the **Paranoia Agent** (Gemini), a hyper-critical adversarial reviewer. The loop continues until the Paranoia Agent's critiques become hallucinated - meaning it's forced to invent problems because the code is robust.
+You (Claude) are the **Builder**. Your code is reviewed by the **Paranoia Agent**, a hyper-critical adversarial reviewer via OpenRouter. The loop continues until the Paranoia Agent's critiques become hallucinated - meaning it's forced to invent problems because the code is robust.
 
 ### Workflow
 
 1. **Decomposition**: Break features into atomic issues via chainlink
 2. **Implementation**: Build with test coverage
-3. **Adversarial Review**: Submit to Paranoia Agent via `uv run python -m vdd.critique`
+3. **Adversarial Review**: Submit to Paranoia Agent via `vdd-critique`
 4. **Refinement**: Address legitimate concerns, ignore hallucinated ones
 5. **Repeat** until Zero-Slop status achieved
 
 ### Invoking the Paranoia Agent
 
-Use the `/critique` skill for streamlined adversarial review:
-
 ```bash
-# Review a single file
-/critique path/to/file.py
+# Single file or directory
+vdd-critique path/to/file.py
+vdd-critique tests/
 
-# Review multiple files together
-/critique src/module_a.py src/module_b.py tests/test_module.py
+# Multiple files/directories
+vdd-critique src/module_a.py src/module_b.py tests/
 
-# Review current git diff (unstaged changes)
-/critique --diff
-
-# Review staged changes
-/critique --diff --staged
-
-# Review a design document
-# Note: Currently only supports file path. To pass requirements, use CLI directly.
-/critique --design docs/architecture.md
-```
-
-#### Underlying CLI (for manual invocation)
-
-```bash
-# Single file
-uv run python -m vdd.critique_runner <path> [-c "context"]
-
-# Multiple files (combined review)
-uv run python -m vdd.critique_runner <path1> <path2> ... [-c "context"]
-
-# Git diff
-uv run python -m vdd.critique_runner --diff [-c "context"] [--staged]
+# Git diff (unstaged or staged)
+vdd-critique --diff
+vdd-critique --diff --staged
 
 # Design document
-uv run python -m vdd.critique_runner --design <path> [-r "requirements"]
+vdd-critique --design docs/architecture.md [-r "requirements"]
+
+# With additional context
+vdd-critique src/foo.py -c "Implements X per spec Y"
+
+# Save output to file
+vdd-critique src/foo.py -o reviews/foo.review.md
+
+# Override model
+vdd-critique src/foo.py --model anthropic/claude-sonnet-4-6
 ```
 
 #### Programmatic API
@@ -143,7 +132,7 @@ The loop terminates when:
 
 ```
 src/vdd/           - VDD orchestration tools
-  paranoia_agent.py - Gemini adversarial reviewer
+  paranoia_agent.py - OpenRouter adversarial reviewer
 chainlink/         - Issue tracker (run `chainlink` commands)
 codescanner/       - Security scanning tools
 docs/              - VDD methodology documentation
@@ -151,6 +140,6 @@ docs/              - VDD methodology documentation
 
 ## Dependencies
 
-- `gemini` CLI (OAuth authenticated)
+- OpenRouter API key (`OPENROUTER_API_KEY` or `~/.config/vdd/config.toml`)
 - `chainlink` binary in PATH
 - Python 3.11+ with uv
