@@ -102,3 +102,7 @@ tests/                 — pytest suite
 ```bash
 uv run pytest
 ```
+
+## Credit
+
+The VDD methodology — adversarial refinement loop, Zero-Slop termination condition, anti-slop bias, forced negativity via fresh context windows — was designed by **[doll](https://dollspace.gay)**. This is an implementation of that framework.
