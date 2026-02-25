@@ -94,31 +94,134 @@ def write_output(result: CritiqueResult, output_path: Path) -> None:
     print(f"Review written to {output_path}", file=sys.stderr)
 
 
+# Known context window sizes (in tokens) for common OpenRouter models.
+# Conservative: leaves ~20% headroom for prompt overhead and response.
+_MODEL_CONTEXT_WINDOWS: dict[str, int] = {
+    # Gemini
+    "google/gemini-2.0-flash": 800_000,
+    "google/gemini-2.0-flash-exp": 800_000,
+    "google/gemini-1.5-pro": 800_000,
+    "google/gemini-1.5-flash": 800_000,
+    # Claude
+    "anthropic/claude-opus-4-6": 160_000,
+    "anthropic/claude-sonnet-4-6": 160_000,
+    "anthropic/claude-haiku-4-5": 160_000,
+    "anthropic/claude-3.5-sonnet": 160_000,
+    "anthropic/claude-3-opus": 160_000,
+    # OpenAI
+    "openai/gpt-4o": 100_000,
+    "openai/gpt-4-turbo": 100_000,
+    "openai/o1": 100_000,
+    "openai/o3-mini": 160_000,
+}
+_DEFAULT_CONTEXT_WINDOW = 100_000  # Conservative fallback for unknown models
+_WARN_FRACTION = 0.5               # Warn at 50% of context window
+
+_CODE_EXTENSIONS = {
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs", ".c", ".cpp",
+    ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".sh", ".bash",
+    ".yaml", ".yml", ".toml", ".json", ".md",
+}
+
+
+def _context_window_for_model(model: str | None) -> int:
+    """Return the conservative token limit for a given model identifier."""
+    if model is None:
+        return _DEFAULT_CONTEXT_WINDOW
+    # Exact match first, then prefix match for versioned variants
+    if model in _MODEL_CONTEXT_WINDOWS:
+        return _MODEL_CONTEXT_WINDOWS[model]
+    for known, limit in _MODEL_CONTEXT_WINDOWS.items():
+        if model.startswith(known):
+            return limit
+    return _DEFAULT_CONTEXT_WINDOW
+
+
+def _check_token_budget(estimated_tokens: int, label: str, model: str | None = None) -> bool:
+    """Check estimated token count against model-specific thresholds.
+
+    Returns True if the caller should proceed, False if it should abort.
+    Prints warnings/errors to stderr. Prompts the user interactively when
+    between the warn and hard thresholds and stdin is a TTY.
+    """
+    hard_limit = _context_window_for_model(model)
+    warn_threshold = int(hard_limit * _WARN_FRACTION)
+
+    if estimated_tokens > hard_limit:
+        print(
+            f"Error: {label} (~{estimated_tokens:,} tokens) exceeds the"
+            f" {hard_limit:,}-token context limit for {model or 'unknown model'}."
+            " Review fewer files.",
+            file=sys.stderr,
+        )
+        return False
+
+    if estimated_tokens > warn_threshold:
+        print(
+            f"Warning: {label} is large (~{estimated_tokens:,} tokens,"
+            f" {hard_limit:,}-token limit for {model or 'unknown model'}).",
+            file=sys.stderr,
+        )
+        if not sys.stdin.isatty():
+            print("Non-interactive mode: aborting.", file=sys.stderr)
+            return False
+        try:
+            answer = input("Continue anyway? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("Aborted.", file=sys.stderr)
+            return False
+
+    return True
+
+
+def _expand_paths(raw_paths: list[str]) -> tuple[list[Path], int]:
+    """Expand file and directory paths into a flat list of files.
+
+    Returns (resolved_files, error_count).
+    """
+    resolved: list[Path] = []
+    errors = 0
+    for raw in raw_paths:
+        path = Path(raw)
+        if not path.exists():
+            print(f"Error: {path} does not exist", file=sys.stderr)
+            errors += 1
+        elif path.is_dir():
+            found = sorted(
+                p for p in path.rglob("*")
+                if p.is_file() and p.suffix in _CODE_EXTENSIONS
+            )
+            if not found:
+                print(f"Warning: no code files found in {path}", file=sys.stderr)
+            resolved.extend(found)
+        else:
+            resolved.append(path)
+    return resolved, errors
+
+
 def run_code_review(args: argparse.Namespace) -> int:
-    """Critique one or more code files."""
+    """Critique one or more code files or directories."""
     if not args.files:
         print("Error: no files specified", file=sys.stderr)
         return 1
 
-    # Validate all files exist first
-    for file_path in args.files:
-        path = Path(file_path)
-        if not path.exists():
-            print(f"Error: {path} does not exist", file=sys.stderr)
-            return 1
+    resolved, errors = _expand_paths(args.files)
+    if errors:
+        return 1
+    if not resolved:
+        print("Error: no files to review", file=sys.stderr)
+        return 1
 
     # Single file: simpler path
-    if len(args.files) == 1:
-        path = Path(args.files[0])
+    if len(resolved) == 1:
+        path = resolved[0]
         content = path.read_text()
 
-        # Check token limit even for single files
         estimated_tokens = len(content) // 4
-        if estimated_tokens > 800_000:
-            print(
-                f"Warning: File (~{estimated_tokens} tokens) may exceed model limits",
-                file=sys.stderr,
-            )
+        if not _check_token_budget(estimated_tokens, f"file {path}", args.model):
+            return 1
 
         agent = ParanoiaAgent(model=args.model)
         result = agent.critique(
@@ -129,21 +232,14 @@ def run_code_review(args: argparse.Namespace) -> int:
     else:
         # Multiple files: combine with headers
         parts = []
-        for file_path in args.files:
-            path = Path(file_path)
+        for path in resolved:
             parts.append(f"# {path}\n{path.read_text()}")
 
         combined = "\n\n".join(parts)
 
-        # Rough token estimate: 1 char ≈ 0.25 tokens
-        # Gemini 2.0 Flash has ~1M token context, but prompt overhead reduces usable space
         estimated_tokens = len(combined) // 4
-        if estimated_tokens > 800_000:  # Conservative limit
-            print(
-                f"Warning: Combined files (~{estimated_tokens} tokens) may exceed model limits",
-                file=sys.stderr,
-            )
-            print("Consider reviewing files separately", file=sys.stderr)
+        if not _check_token_budget(estimated_tokens, f"{len(resolved)} combined files", args.model):
+            return 1
 
         agent = ParanoiaAgent(model=args.model)
         result = agent.critique(combined, context=args.context)

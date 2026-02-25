@@ -8,7 +8,161 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from src.vdd import critique_runner
+from src.vdd.critique_runner import (
+    _expand_paths,
+    _check_token_budget,
+    _context_window_for_model,
+    _DEFAULT_CONTEXT_WINDOW,
+    _WARN_FRACTION,
+)
 from src.vdd.paranoia_agent import ParanoiaAgentError
+
+
+class TestExpandPaths:
+    """Tests for _expand_paths directory expansion."""
+
+    def test_single_file_passthrough(self, tmp_path: Path) -> None:
+        f = tmp_path / "foo.py"
+        f.write_text("# hi")
+        resolved, errors = _expand_paths([str(f)])
+        assert resolved == [f]
+        assert errors == 0
+
+    def test_nonexistent_path_counts_error(self, tmp_path: Path, capsys) -> None:
+        resolved, errors = _expand_paths([str(tmp_path / "ghost.py")])
+        assert resolved == []
+        assert errors == 1
+        assert "does not exist" in capsys.readouterr().err
+
+    def test_directory_expands_to_code_files(self, tmp_path: Path) -> None:
+        (tmp_path / "a.py").write_text("# a")
+        (tmp_path / "b.ts").write_text("// b")
+        (tmp_path / "readme.txt").write_text("ignore me")
+        resolved, errors = _expand_paths([str(tmp_path)])
+        assert errors == 0
+        suffixes = {p.suffix for p in resolved}
+        assert ".py" in suffixes
+        assert ".ts" in suffixes
+        assert ".txt" not in suffixes
+
+    def test_directory_recurses_into_subdirs(self, tmp_path: Path) -> None:
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        deep = sub / "deep.py"
+        deep.write_text("# deep")
+        resolved, errors = _expand_paths([str(tmp_path)])
+        assert errors == 0
+        assert deep in resolved
+
+    def test_empty_directory_warns(self, tmp_path: Path, capsys) -> None:
+        resolved, errors = _expand_paths([str(tmp_path)])
+        assert errors == 0
+        assert resolved == []
+        assert "no code files found" in capsys.readouterr().err
+
+    def test_mixed_file_and_directory(self, tmp_path: Path) -> None:
+        f = tmp_path / "explicit.py"
+        f.write_text("# explicit")
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        nested = sub / "nested.py"
+        nested.write_text("# nested")
+        resolved, errors = _expand_paths([str(f), str(sub)])
+        assert errors == 0
+        assert f in resolved
+        assert nested in resolved
+
+    def test_ignores_non_code_extensions(self, tmp_path: Path) -> None:
+        (tmp_path / "binary.exe").write_text("not code")
+        (tmp_path / "data.csv").write_text("a,b,c")
+        resolved, errors = _expand_paths([str(tmp_path)])
+        assert resolved == []
+
+    def test_multiple_errors_accumulate(self, tmp_path: Path, capsys) -> None:
+        _, errors = _expand_paths([
+            str(tmp_path / "missing1.py"),
+            str(tmp_path / "missing2.py"),
+        ])
+        assert errors == 2
+
+
+class TestContextWindowForModel:
+    """Tests for _context_window_for_model lookup."""
+
+    def test_known_gemini_model(self) -> None:
+        assert _context_window_for_model("google/gemini-2.0-flash") == 800_000
+
+    def test_known_claude_model(self) -> None:
+        assert _context_window_for_model("anthropic/claude-sonnet-4-6") == 160_000
+
+    def test_unknown_model_returns_default(self) -> None:
+        assert _context_window_for_model("unknown/model-x") == _DEFAULT_CONTEXT_WINDOW
+
+    def test_none_returns_default(self) -> None:
+        assert _context_window_for_model(None) == _DEFAULT_CONTEXT_WINDOW
+
+    def test_prefix_match(self) -> None:
+        # Versioned suffix not in map should still match by prefix
+        result = _context_window_for_model("google/gemini-2.0-flash:some-variant")
+        assert result == 800_000
+
+
+class TestCheckTokenBudget:
+    """Tests for _check_token_budget threshold logic."""
+
+    # Use a fixed model so thresholds are deterministic
+    MODEL = "anthropic/claude-sonnet-4-6"  # hard_limit=160_000, warn=80_000
+
+    def test_below_warn_threshold_proceeds(self, capsys) -> None:
+        assert _check_token_budget(10_000, "test", self.MODEL) is True
+        assert capsys.readouterr().err == ""
+
+    def test_above_hard_limit_aborts(self, capsys) -> None:
+        assert _check_token_budget(200_000, "test", self.MODEL) is False
+        assert "exceeds" in capsys.readouterr().err
+
+    def test_hard_limit_message_includes_model(self, capsys) -> None:
+        _check_token_budget(200_000, "test", self.MODEL)
+        assert self.MODEL in capsys.readouterr().err
+
+    def test_warn_threshold_non_tty_aborts(self, capsys) -> None:
+        with patch("sys.stdin.isatty", return_value=False):
+            result = _check_token_budget(100_000, "test", self.MODEL)
+        assert result is False
+        err = capsys.readouterr().err
+        assert "Warning" in err
+        assert "Non-interactive" in err
+
+    def test_warn_threshold_tty_yes_proceeds(self, capsys) -> None:
+        with patch("sys.stdin.isatty", return_value=True):
+            with patch("builtins.input", return_value="y"):
+                result = _check_token_budget(100_000, "test", self.MODEL)
+        assert result is True
+
+    def test_warn_threshold_tty_no_aborts(self, capsys) -> None:
+        with patch("sys.stdin.isatty", return_value=True):
+            with patch("builtins.input", return_value="n"):
+                result = _check_token_budget(100_000, "test", self.MODEL)
+        assert result is False
+        assert "Aborted" in capsys.readouterr().err
+
+    def test_warn_threshold_tty_empty_aborts(self, capsys) -> None:
+        with patch("sys.stdin.isatty", return_value=True):
+            with patch("builtins.input", return_value=""):
+                result = _check_token_budget(100_000, "test", self.MODEL)
+        assert result is False
+
+    def test_warn_threshold_eof_aborts(self, capsys) -> None:
+        with patch("sys.stdin.isatty", return_value=True):
+            with patch("builtins.input", side_effect=EOFError):
+                result = _check_token_budget(100_000, "test", self.MODEL)
+        assert result is False
+
+    def test_unknown_model_uses_default_limit(self, capsys) -> None:
+        # Just above default hard limit
+        result = _check_token_budget(_DEFAULT_CONTEXT_WINDOW + 1, "test", "unknown/model")
+        assert result is False
+        assert "exceeds" in capsys.readouterr().err
 
 
 class TestRunCodeReview:
@@ -85,20 +239,68 @@ class TestRunCodeReview:
         captured = capsys.readouterr()
         assert "no files specified" in captured.err
 
-    def test_large_combined_files_show_warning(self, tmp_path: Path, capsys) -> None:
-        # Create file large enough to trigger warning (>3.2M chars for >800k tokens)
-        large_content = "x" * 3_300_000
+    def test_large_file_in_warn_range_prompts_and_proceeds(self, tmp_path: Path, capsys) -> None:
+        # Use a Claude model: hard_limit=160_000, warn=80_000
+        # ~100k tokens (400k chars): above warn, below hard limit
+        model = "anthropic/claude-sonnet-4-6"
+        large_content = "x" * 400_000
         file1 = tmp_path / "large.py"
         file1.write_text(large_content)
 
         args = MagicMock()
         args.files = [str(file1)]
+        args.model = model
+        args.context = None
+        args.output = None
+
+        mock_result = MagicMock()
+        mock_result.score = 8
+        mock_result.hallucinated = False
+        mock_result.the_bad = []
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique.return_value = mock_result
+            with patch("sys.stdin.isatty", return_value=True):
+                with patch("builtins.input", return_value="y"):
+                    result = critique_runner.run_code_review(args)
+
+            assert result == 0
+            mock_agent.critique.assert_called_once()
+
+    def test_file_exceeding_hard_limit_aborts(self, tmp_path: Path, capsys) -> None:
+        # Use a Claude model: hard_limit=160_000 tokens = 640_000 chars
+        model = "anthropic/claude-sonnet-4-6"
+        large_content = "x" * 700_000  # ~175k tokens > 160k limit
+        file1 = tmp_path / "huge.py"
+        file1.write_text(large_content)
+
+        args = MagicMock()
+        args.files = [str(file1)]
+        args.model = model
+        args.context = None
+        args.output = None
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            result = critique_runner.run_code_review(args)
+
+            assert result == 1
+            mock_agent_cls.return_value.critique.assert_not_called()
+            assert "exceeds" in capsys.readouterr().err
+
+    def test_directory_expands_and_reviews_files(self, tmp_path: Path) -> None:
+        sub = tmp_path / "tests"
+        sub.mkdir()
+        (sub / "test_a.py").write_text("def test_a(): pass")
+        (sub / "test_b.py").write_text("def test_b(): pass")
+
+        args = MagicMock()
+        args.files = [str(sub)]
         args.model = None
         args.context = None
         args.output = None
 
         mock_result = MagicMock()
-        mock_result.raw_response = "response"
         mock_result.score = 8
         mock_result.hallucinated = False
         mock_result.the_bad = []
@@ -110,7 +312,24 @@ class TestRunCodeReview:
             result = critique_runner.run_code_review(args)
 
             assert result == 0
-            # Single large file shouldn't show warning (only multiple files combined)
+            combined = mock_agent.critique.call_args[0][0]
+            assert "test_a" in combined
+            assert "test_b" in combined
+
+    def test_empty_directory_returns_error(self, tmp_path: Path, capsys) -> None:
+        sub = tmp_path / "empty"
+        sub.mkdir()
+
+        args = MagicMock()
+        args.files = [str(sub)]
+        args.model = None
+        args.context = None
+        args.output = None
+
+        result = critique_runner.run_code_review(args)
+
+        assert result == 1
+        assert "no files to review" in capsys.readouterr().err
 
     def test_combines_multiple_files_with_headers(self, tmp_path: Path) -> None:
         file1 = tmp_path / "a.py"
