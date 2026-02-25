@@ -5,3 +5,8 @@ __pycache__/
 *.egg-info/
 .DS_Store
 codescanner/
+
+# VDD workflow artifacts
+.chainlink/
+reviews/
+*.review.md
