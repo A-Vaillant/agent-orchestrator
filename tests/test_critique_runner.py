@@ -84,6 +84,10 @@ class TestExpandPaths:
             str(tmp_path / "missing2.py"),
         ])
         assert errors == 2
+        err = capsys.readouterr().err
+        assert "missing1.py" in err
+        assert "missing2.py" in err
+        assert err.count("does not exist") == 2
 
 
 class TestContextWindowForModel:
@@ -158,6 +162,10 @@ class TestCheckTokenBudget:
                 result = _check_token_budget(100_000, "test", self.MODEL)
         assert result is False
         assert "Aborted" in capsys.readouterr().err
+
+    def test_zero_tokens_proceeds_silently(self, capsys) -> None:
+        assert _check_token_budget(0, "test", self.MODEL) is True
+        assert capsys.readouterr().err == ""
 
     def test_unknown_model_uses_default_limit(self, capsys) -> None:
         # Just above default hard limit
@@ -389,6 +397,38 @@ class TestRunCodeReview:
             assert f"# {file2}" in call_args
             assert "# file b" in call_args
 
+    def test_output_flag_writes_markdown_file(self, tmp_path: Path) -> None:
+        src_file = tmp_path / "foo.py"
+        src_file.write_text("def foo(): pass")
+        output_file = tmp_path / "out" / "review.md"
+
+        args = MagicMock()
+        args.files = [str(src_file)]
+        args.model = None
+        args.context = None
+        args.output = str(output_file)
+
+        mock_result = MagicMock()
+        mock_result.score = 8
+        mock_result.hallucinated = True
+        mock_result.the_bad = []
+        mock_result.the_good = []
+        mock_result.the_questionable = []
+        mock_result.verdict = "Solid."
+        mock_result.raw_response = "raw"
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique.return_value = mock_result
+
+            result = critique_runner.run_code_review(args)
+
+            assert result == 0
+            assert output_file.exists()
+            content = output_file.read_text()
+            assert "Score" in content
+            assert "Hallucinated" in content
+
 
 class TestRunDiff:
     """Tests for diff review mode."""
@@ -468,6 +508,27 @@ class TestRunDiff:
             assert result == 1
             captured = capsys.readouterr()
             assert "No changes to review" in captured.err
+
+    def test_staged_with_no_staged_changes_returns_error(self, capsys) -> None:
+        args = MagicMock()
+        args.staged = True
+        args.context = None
+        args.model = None
+        args.output = None
+
+        with patch("src.vdd.critique_runner.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+
+            result = critique_runner.run_diff(args)
+
+            assert result == 1
+            assert "No changes to review" in capsys.readouterr().err
+            # Verify --staged was passed to git diff
+            diff_call = mock_run.call_args_list[1]
+            assert "--staged" in diff_call[0][0]
 
     def test_staged_flag_uses_staged_diff(self) -> None:
         args = MagicMock()
