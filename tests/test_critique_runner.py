@@ -554,8 +554,9 @@ class TestRunDiff:
                 mock_agent = mock_agent_cls.return_value
                 mock_agent.critique_diff.return_value = mock_result
 
-                critique_runner.run_diff(args)
+                result = critique_runner.run_diff(args)
 
+                assert result == 0
                 # Check git diff --staged was called
                 diff_call = mock_run.call_args_list[1]
                 assert "--staged" in diff_call[0][0]
