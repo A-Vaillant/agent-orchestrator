@@ -157,6 +157,7 @@ class TestCheckTokenBudget:
             with patch("builtins.input", side_effect=EOFError):
                 result = _check_token_budget(100_000, "test", self.MODEL)
         assert result is False
+        assert "Aborted" in capsys.readouterr().err
 
     def test_unknown_model_uses_default_limit(self, capsys) -> None:
         # Just above default hard limit
@@ -208,6 +209,32 @@ class TestRunCodeReview:
             call_kwargs = mock_agent.critique.call_args
             assert "def foo(): pass" in call_kwargs[0][0]
             assert call_kwargs[1]["context"] == "test context"
+
+    def test_empty_file_proceeds_without_warning(self, tmp_path: Path, capsys) -> None:
+        empty_file = tmp_path / "empty.py"
+        empty_file.write_text("")
+
+        args = MagicMock()
+        args.files = [str(empty_file)]
+        args.model = "anthropic/claude-sonnet-4-6"
+        args.context = None
+        args.output = None
+
+        mock_result = MagicMock()
+        mock_result.score = 9
+        mock_result.hallucinated = True
+        mock_result.the_bad = []
+
+        with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+            mock_agent = mock_agent_cls.return_value
+            mock_agent.critique.return_value = mock_result
+
+            result = critique_runner.run_code_review(args)
+
+            assert result == 0
+            assert capsys.readouterr().err == ""
+            mock_agent.critique.assert_called_once()
+            assert mock_agent.critique.call_args[0][0] == ""
 
     def test_one_file_missing_returns_error(self, tmp_path: Path, capsys) -> None:
         existing = tmp_path / "exists.py"
@@ -285,7 +312,7 @@ class TestRunCodeReview:
             result = critique_runner.run_code_review(args)
 
             assert result == 1
-            mock_agent_cls.return_value.critique.assert_not_called()
+            mock_agent_cls.assert_not_called()
             assert "exceeds" in capsys.readouterr().err
 
     def test_directory_expands_and_reviews_files(self, tmp_path: Path) -> None:
