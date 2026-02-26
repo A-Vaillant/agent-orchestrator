@@ -9,6 +9,7 @@ import pytest
 
 from src.vdd import critique_runner
 from src.vdd.critique_runner import (
+    _discover_tests,
     _expand_paths,
     _check_token_budget,
     _context_window_for_model,
@@ -174,15 +175,75 @@ class TestCheckTokenBudget:
         assert "exceeds" in capsys.readouterr().err
 
 
+class TestDiscoverTests:
+    """Tests for _discover_tests test file discovery."""
+
+    def test_finds_matching_test_file(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        src = tmp_path / "src" / "foo.py"
+        src.parent.mkdir()
+        src.write_text("# source")
+        test = tmp_path / "tests" / "test_foo.py"
+        test.parent.mkdir()
+        test.write_text("# test")
+
+        result = _discover_tests([src])
+        assert len(result) == 1
+        assert result[0].name == "test_foo.py"
+
+    def test_skips_test_files(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        test_file = tmp_path / "tests" / "test_foo.py"
+        test_file.parent.mkdir()
+        test_file.write_text("# test")
+
+        result = _discover_tests([test_file])
+        assert result == []
+
+    def test_warns_on_missing(self, tmp_path: Path, monkeypatch, capsys) -> None:
+        monkeypatch.chdir(tmp_path)
+        src = tmp_path / "orphan.py"
+        src.write_text("# no test")
+
+        result = _discover_tests([src])
+        assert result == []
+        assert "no test file found for" in capsys.readouterr().err
+
+    def test_skips_directories(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        d = tmp_path / "somedir"
+        d.mkdir()
+
+        result = _discover_tests([d])
+        assert result == []
+
+    def test_deduplicates(self, tmp_path: Path, monkeypatch) -> None:
+        """Same source file listed twice doesn't produce duplicate test entries."""
+        monkeypatch.chdir(tmp_path)
+        src = tmp_path / "foo.py"
+        src.write_text("# source")
+        test = tmp_path / "test_foo.py"
+        test.write_text("# test")
+
+        result = _discover_tests([src, src])
+        assert len(result) == 1
+
+
 class TestRunCodeReview:
     """Tests for code review mode."""
 
-    def test_file_not_found_returns_error(self, tmp_path: Path, capsys) -> None:
+    def _make_args(self, **overrides):
+        """Create args namespace with sensible defaults for run_code_review."""
         args = MagicMock()
-        args.files = [str(tmp_path / "nonexistent.py")]
-        args.model = None
-        args.context = None
-        args.output = None
+        args.files = overrides.get("files", [])
+        args.model = overrides.get("model", None)
+        args.context = overrides.get("context", None)
+        args.output = overrides.get("output", None)
+        args.with_tests = overrides.get("with_tests", False)
+        return args
+
+    def test_file_not_found_returns_error(self, tmp_path: Path, capsys) -> None:
+        args = self._make_args(files=[str(tmp_path / "nonexistent.py")])
 
         result = critique_runner.run_code_review(args)
 
@@ -194,11 +255,7 @@ class TestRunCodeReview:
         test_file = tmp_path / "test.py"
         test_file.write_text("def foo(): pass")
 
-        args = MagicMock()
-        args.files = [str(test_file)]
-        args.model = None
-        args.context = "test context"
-        args.output = None
+        args = self._make_args(files=[str(test_file)], context="test context")
 
         mock_result = MagicMock()
         mock_result.raw_response = "response"
@@ -222,11 +279,7 @@ class TestRunCodeReview:
         empty_file = tmp_path / "empty.py"
         empty_file.write_text("")
 
-        args = MagicMock()
-        args.files = [str(empty_file)]
-        args.model = "anthropic/claude-sonnet-4-6"
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(empty_file)], model="anthropic/claude-sonnet-4-6")
 
         mock_result = MagicMock()
         mock_result.score = 9
@@ -250,11 +303,7 @@ class TestRunCodeReview:
         existing = tmp_path / "exists.py"
         existing.write_text("# exists")
 
-        args = MagicMock()
-        args.files = [str(existing), str(tmp_path / "missing.py")]
-        args.model = None
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(existing), str(tmp_path / "missing.py")])
 
         result = critique_runner.run_code_review(args)
 
@@ -264,11 +313,7 @@ class TestRunCodeReview:
 
     def test_empty_files_list_returns_error(self, capsys) -> None:
         """Test that an empty files list exits gracefully."""
-        args = MagicMock()
-        args.files = []
-        args.model = None
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[])
 
         result = critique_runner.run_code_review(args)
 
@@ -284,11 +329,7 @@ class TestRunCodeReview:
         file1 = tmp_path / "large.py"
         file1.write_text(large_content)
 
-        args = MagicMock()
-        args.files = [str(file1)]
-        args.model = model
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(file1)], model=model)
 
         mock_result = MagicMock()
         mock_result.score = 8
@@ -312,11 +353,7 @@ class TestRunCodeReview:
         file1 = tmp_path / "huge.py"
         file1.write_text(large_content)
 
-        args = MagicMock()
-        args.files = [str(file1)]
-        args.model = model
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(file1)], model=model)
 
         with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
             result = critique_runner.run_code_review(args)
@@ -331,11 +368,7 @@ class TestRunCodeReview:
         (sub / "test_a.py").write_text("def test_a(): pass")
         (sub / "test_b.py").write_text("def test_b(): pass")
 
-        args = MagicMock()
-        args.files = [str(sub)]
-        args.model = None
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(sub)])
 
         mock_result = MagicMock()
         mock_result.score = 8
@@ -357,11 +390,7 @@ class TestRunCodeReview:
         sub = tmp_path / "empty"
         sub.mkdir()
 
-        args = MagicMock()
-        args.files = [str(sub)]
-        args.model = None
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(sub)])
 
         result = critique_runner.run_code_review(args)
 
@@ -374,11 +403,7 @@ class TestRunCodeReview:
         file2 = tmp_path / "b.py"
         file2.write_text("# file b")
 
-        args = MagicMock()
-        args.files = [str(file1), str(file2)]
-        args.model = None
-        args.context = None
-        args.output = None
+        args = self._make_args(files=[str(file1), str(file2)])
 
         mock_result = MagicMock()
         mock_result.raw_response = "response"
@@ -404,11 +429,7 @@ class TestRunCodeReview:
         src_file.write_text("def foo(): pass")
         output_file = tmp_path / "out" / "review.md"
 
-        args = MagicMock()
-        args.files = [str(src_file)]
-        args.model = None
-        args.context = None
-        args.output = str(output_file)
+        args = self._make_args(files=[str(src_file)], output=str(output_file))
 
         mock_result = MagicMock()
         mock_result.score = 8
@@ -739,3 +760,46 @@ class TestMain:
                 assert result == 1
                 captured = capsys.readouterr()
                 assert "Unable to read file as text" in captured.err
+
+    def test_with_tests_and_diff_mutually_exclusive(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "--diff", "--with-tests"]):
+            result = critique_runner.main()
+
+            assert result == 1
+            assert "incompatible" in capsys.readouterr().err
+
+    def test_with_tests_and_design_mutually_exclusive(self, capsys) -> None:
+        with patch("sys.argv", ["critique_runner", "--design", "--with-tests", "doc.md"]):
+            result = critique_runner.main()
+
+            assert result == 1
+            assert "incompatible" in capsys.readouterr().err
+
+    def test_with_tests_integration(self, tmp_path: Path, monkeypatch, capsys) -> None:
+        """End-to-end: --with-tests discovers and includes test files."""
+        monkeypatch.chdir(tmp_path)
+        src = tmp_path / "foo.py"
+        src.write_text("def foo(): pass")
+        tests_dir = tmp_path / "tests"
+        tests_dir.mkdir()
+        test_file = tests_dir / "test_foo.py"
+        test_file.write_text("def test_foo(): pass")
+
+        mock_result = MagicMock()
+        mock_result.score = 8
+        mock_result.hallucinated = False
+        mock_result.the_bad = []
+
+        with patch("sys.argv", ["critique_runner", "--with-tests", str(src)]):
+            with patch.object(critique_runner, "ParanoiaAgent") as mock_agent_cls:
+                mock_agent = mock_agent_cls.return_value
+                mock_agent.critique.return_value = mock_result
+
+                result = critique_runner.main()
+
+                assert result == 0
+                # Should have combined 2 files (source + discovered test)
+                combined = mock_agent.critique.call_args[0][0]
+                assert "def foo(): pass" in combined
+                assert "def test_foo(): pass" in combined
+                assert "Found 1 test file" in capsys.readouterr().err

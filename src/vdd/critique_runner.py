@@ -176,6 +176,39 @@ def _check_token_budget(estimated_tokens: int, label: str, model: str | None = N
     return True
 
 
+def _discover_tests(paths: list[Path]) -> list[Path]:
+    """Discover test files matching the given source files.
+
+    For each source file ``src/foo.py``, searches cwd for ``**/test_foo.py``.
+    Skips files whose stem already starts with ``test_`` and directories.
+    Warns to stderr when no matching test is found.
+
+    Returns a deduplicated list of discovered test paths.
+    """
+    seen: set[Path] = set()
+    result: list[Path] = []
+    cwd = Path.cwd()
+
+    for path in paths:
+        if path.is_dir():
+            continue
+        if path.stem.startswith("test_"):
+            continue
+
+        pattern = f"**/test_{path.stem}.py"
+        matches = sorted(cwd.glob(pattern))
+        if not matches:
+            print(f"Warning: no test file found for {path}", file=sys.stderr)
+            continue
+        for match in matches:
+            resolved = match.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                result.append(match)
+
+    return result
+
+
 def _expand_paths(raw_paths: list[str]) -> tuple[list[Path], int]:
     """Expand file and directory paths into a flat list of files.
 
@@ -213,6 +246,12 @@ def run_code_review(args: argparse.Namespace) -> int:
     if not resolved:
         print("Error: no files to review", file=sys.stderr)
         return 1
+
+    if args.with_tests:
+        discovered = _discover_tests(resolved)
+        if discovered:
+            print(f"Found {len(discovered)} test file(s)", file=sys.stderr)
+            resolved.extend(discovered)
 
     # Single file: simpler path
     if len(resolved) == 1:
@@ -354,6 +393,7 @@ Examples:
     parser.add_argument("--diff", action="store_true", help="Review git diff instead of files")
     parser.add_argument("--design", action="store_true", help="Review as design document")
     parser.add_argument("--staged", action="store_true", help="Review staged changes (requires --diff)")
+    parser.add_argument("--with-tests", action="store_true", help="Auto-discover and include test files")
 
     # Common options
     parser.add_argument(
@@ -372,6 +412,10 @@ Examples:
     # Validate mode combinations
     if args.diff and args.design:
         print("Error: --diff and --design are mutually exclusive", file=sys.stderr)
+        return 1
+
+    if args.with_tests and (args.diff or args.design):
+        print("Error: --with-tests is incompatible with --diff and --design", file=sys.stderr)
         return 1
 
     if args.staged and not args.diff:
