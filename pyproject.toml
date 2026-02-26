@@ -1,6 +1,6 @@
 [project]
 name = "vdd"
-version = "0.2.0"
+version = "0.3.0"
 description = "Verification-Driven Development orchestration tools"
 readme = "docs/vdd-overview.md"
 requires-python = ">=3.11"
