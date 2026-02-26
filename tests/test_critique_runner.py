@@ -240,7 +240,9 @@ class TestRunCodeReview:
             result = critique_runner.run_code_review(args)
 
             assert result == 0
-            assert capsys.readouterr().err == ""
+            err = capsys.readouterr().err
+            assert "Warning" not in err  # No token budget warning
+            assert "Reviewing" in err     # Progress message present
             mock_agent.critique.assert_called_once()
             assert mock_agent.critique.call_args[0][0] == ""
 

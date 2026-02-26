@@ -224,6 +224,10 @@ def run_code_review(args: argparse.Namespace) -> int:
             return 1
 
         agent = ParanoiaAgent(model=args.model)
+        print(
+            f"Reviewing {path} (~{estimated_tokens:,} tokens) via {agent.model}...",
+            file=sys.stderr,
+        )
         result = agent.critique(
             content,
             file_path=str(path),
@@ -242,6 +246,10 @@ def run_code_review(args: argparse.Namespace) -> int:
             return 1
 
         agent = ParanoiaAgent(model=args.model)
+        print(
+            f"Reviewing {len(resolved)} files (~{estimated_tokens:,} tokens) via {agent.model}...",
+            file=sys.stderr,
+        )
         result = agent.critique(combined, context=args.context)
 
     if args.output:
@@ -276,7 +284,13 @@ def run_diff(args: argparse.Namespace) -> int:
             print("No changes to review", file=sys.stderr)
             return 1
 
+        estimated_tokens = len(diff) // 4
         agent = ParanoiaAgent(model=args.model)
+        diff_type = "staged diff" if args.staged else "diff"
+        print(
+            f"Reviewing {diff_type} (~{estimated_tokens:,} tokens) via {agent.model}...",
+            file=sys.stderr,
+        )
         result = agent.critique_diff(diff, context=args.context)
 
         if args.output:
@@ -305,8 +319,14 @@ def run_design(args: argparse.Namespace) -> int:
         print(f"Error: {path} does not exist", file=sys.stderr)
         return 1
 
+    content = path.read_text()
+    estimated_tokens = len(content) // 4
     agent = ParanoiaAgent(model=args.model)
-    result = agent.critique_design(path.read_text(), requirements=args.requirements)
+    print(
+        f"Reviewing design {path} (~{estimated_tokens:,} tokens) via {agent.model}...",
+        file=sys.stderr,
+    )
+    result = agent.critique_design(content, requirements=args.requirements)
 
     if args.output:
         write_output(result, Path(args.output))
