@@ -32,7 +32,7 @@ export OPENROUTER_API_KEY=sk-or-...
 # or add to ~/.config/vdd/config.toml:
 # [openrouter]
 # api_key = "sk-or-..."
-# default_model = "google/gemini-2.0-flash"
+# default_model = "google/gemini-3.1-flash-lite-preview"
 ```
 
 ## Usage
@@ -79,22 +79,67 @@ implement → vdd-critique → address The Bad → repeat
 ```toml
 [openrouter]
 api_key = "sk-or-..."
-default_model = "google/gemini-2.0-flash"
+default_model = "google/gemini-3.1-flash-lite-preview"
 timeout = 120
 ```
 
 Any model on OpenRouter works. Context window limits are known for Gemini, Claude, and OpenAI families; unknown models fall back to a conservative 100k token limit.
 
+## Pipeline orchestrator
+
+For multi-phase adversarial refinement (spec → TDD → review → feedback loop):
+
+```python
+from vdd.pipeline.orchestrator import PipelineOrchestrator
+from vdd.tracker.file_tracker import FileTracker
+
+orch = PipelineOrchestrator(tracker=FileTracker(), workspace=".")
+state = orch.create_pipeline("Auth module", description="OAuth2 flow")
+
+instruction = orch.what_next(state)  # → "Draft a behavioral specification"
+# ... produce artifacts ...
+result = orch.submit(state, {"spec": "docs/spec.md"})
+# ... loop until state.is_converged ...
+```
+
+The orchestrator drives a state machine: spec crystallization → test-first → adversarial refinement → feedback integration → convergence. It handles:
+
+- **Severity post-validation** — corrects LLM score/hallucinated miscalibration against severity tags
+- **Prior findings context** — injects addressed findings into prompts to prevent re-raising
+- **Diff-aware review** — hashes artifacts, sends only changed files in subsequent rounds
+
+## Severity taxonomy
+
+Every finding in `the_bad` must be tagged:
+
+| Tag | Meaning |
+|-----|---------|
+| `[critical]` | Bugs, data loss, security holes in normal use |
+| `[real]` | Genuine design flaws a user could plausibly hit |
+| `[nitpick]` | Style, minor inconsistency, marginal improvement |
+| `[hypothetical]` | Exotic scenarios that don't apply to this code's context |
+
+Score is mechanically validated against tags — models can't score 6 with only nitpicks.
+
 ## Project structure
 
 ```
 src/vdd/
-  paranoia_agent.py    — core reviewer, structured output parsing
-  critique_runner.py   — CLI entry point (vdd-critique)
-  openrouter_client.py — HTTP client for OpenRouter API
-  config.py            — config file + env var loading
-docs/                  — VDD methodology notes
-tests/                 — pytest suite
+  paranoia_agent.py      — core reviewer, severity validation, structured output
+  critique_runner.py     — CLI entry point (vdd-critique)
+  openrouter_client.py   — HTTP client for OpenRouter API
+  config.py              — config file + env var loading
+  pipeline/
+    orchestrator.py      — state machine, diff-aware review, prior findings
+    models.py            — Phase, Finding, PipelineState with JSON serialization
+    convergence.py       — convergence detection
+    feedback.py          — finding classification and routing
+  tracker/
+    protocol.py          — tracker interface
+    file_tracker.py      — JSON file-backed tracker
+    chainlink.py         — chainlink CLI wrapper
+docs/                    — VDD methodology notes
+tests/                   — pytest suite (191 tests)
 ```
 
 ## Running tests
