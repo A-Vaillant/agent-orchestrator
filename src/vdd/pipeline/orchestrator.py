@@ -417,7 +417,7 @@ class PipelineOrchestrator:
         ]:
             for p in paths:
                 try:
-                    content = Path(p).read_text()
+                    content = Path(p).read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError) as e:
                     raise PipelineError(f"Cannot read artifact {p}: {e}") from e
 

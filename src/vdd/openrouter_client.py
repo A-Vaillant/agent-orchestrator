@@ -47,10 +47,15 @@ class OpenRouterClient:
         if not 0 < timeout <= self.MAX_TIMEOUT:
             raise ValueError(f"Timeout must be between 1 and {self.MAX_TIMEOUT} seconds")
 
-        self.api_key = api_key
+        self._api_key = api_key
         self.timeout = timeout
         # Reuse HTTP client for connection pooling
         self._client = httpx.Client(timeout=timeout)
+
+    def __repr__(self) -> str:
+        key_hint = f"{self._api_key[:8]}..." if self._api_key else "<unset>"
+        closed = self._client is None
+        return f"OpenRouterClient(key={key_hint}, timeout={self.timeout}, closed={closed})"
 
     def __enter__(self):
         """Context manager entry."""
@@ -85,6 +90,9 @@ class OpenRouterClient:
             OpenRouterError: If API call fails or returns unexpected response.
             ValueError: If model is empty or messages are invalid.
         """
+        if self._client is None:
+            raise OpenRouterError("Client has been closed")
+
         # Input validation
         if not model or not model.strip():
             raise ValueError("Model name cannot be empty")
@@ -95,7 +103,7 @@ class OpenRouterClient:
                 raise ValueError("Each message must have 'role' and 'content' keys")
 
         headers = {
-            "Authorization": f"Bearer {self.api_key}",
+            "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
 

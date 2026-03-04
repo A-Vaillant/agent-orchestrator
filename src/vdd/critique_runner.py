@@ -256,7 +256,7 @@ def run_code_review(args: argparse.Namespace) -> int:
     # Single file: simpler path
     if len(resolved) == 1:
         path = resolved[0]
-        content = path.read_text()
+        content = path.read_text(encoding="utf-8")
 
         estimated_tokens = len(content) // 4
         if not _check_token_budget(estimated_tokens, f"file {path}", args.model):
@@ -276,7 +276,8 @@ def run_code_review(args: argparse.Namespace) -> int:
         # Multiple files: combine with headers
         parts = []
         for path in resolved:
-            parts.append(f"# {path}\n{path.read_text()}")
+            file_content = path.read_text(encoding="utf-8")
+            parts.append(f"# {path}\n{file_content}")
 
         combined = "\n\n".join(parts)
 
@@ -306,13 +307,14 @@ def run_diff(args: argparse.Namespace) -> int:
             ["git", "rev-parse", "--git-dir"],
             capture_output=True,
             text=True,
+            timeout=10,
         )
         if check.returncode != 0:
             print("Error: not a git repository", file=sys.stderr)
             return 1
 
         cmd = ["git", "diff", "--staged"] if args.staged else ["git", "diff"]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
 
         if proc.returncode != 0:
             print(f"Error: git diff failed: {proc.stderr}", file=sys.stderr)
@@ -358,7 +360,7 @@ def run_design(args: argparse.Namespace) -> int:
         print(f"Error: {path} does not exist", file=sys.stderr)
         return 1
 
-    content = path.read_text()
+    content = path.read_text(encoding="utf-8")
     estimated_tokens = len(content) // 4
     agent = ParanoiaAgent(model=args.model)
     print(

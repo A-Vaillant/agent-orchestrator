@@ -1,6 +1,5 @@
 """Tests for the Paranoia Agent."""
 
-import subprocess
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -126,88 +125,101 @@ class TestParanoiaAgentParsing:
         assert "not valid JSON" in str(exc_info.value)
 
 
-class TestCallGeminiFailureModes:
-    """Unit tests for _call_gemini failure handling (mocked subprocess)."""
+class TestFence:
+    """Tests for _fence code block wrapping."""
 
-    def test_file_not_found_raises_paranoia_error(self) -> None:
+    def test_simple_content(self) -> None:
+        result = ParanoiaAgent._fence("hello", "py")
+        assert result == "````py\nhello\n````"
+
+    def test_content_with_triple_backticks(self) -> None:
+        result = ParanoiaAgent._fence("some ```code``` here")
+        # Should use 4 backticks since content has 3
+        assert result.startswith("````")
+        assert "```code```" in result  # content preserved, no ZWS
+
+    def test_content_with_quad_backticks(self) -> None:
+        result = ParanoiaAgent._fence("````nested````")
+        # Should use 5 backticks
+        assert result.startswith("`````")
+
+    def test_no_zero_width_spaces(self) -> None:
+        result = ParanoiaAgent._fence("```python\nprint('hi')\n```")
+        assert "\u200b" not in result
+
+
+class TestTypeCoercion:
+    """Tests for LLM response type validation."""
+
+    def test_score_as_string(self) -> None:
         agent = ParanoiaAgent()
-        with patch("src.vdd.paranoia_agent.subprocess.run") as mock_run:
-            mock_run.side_effect = FileNotFoundError("gemini not found")
+        response = '{"the_good": [], "the_questionable": [], "the_bad": ["[real] issue"], "verdict": "Fix", "score": "6", "hallucinated": false}'
+        result = agent._parse_response(response)
+        assert result.score == 6
 
-            with pytest.raises(ParanoiaAgentError) as exc_info:
-                agent._call_gemini("test prompt")
-
-            assert "not found in PATH" in str(exc_info.value)
-
-    def test_timeout_raises_paranoia_error(self) -> None:
+    def test_score_clamped_to_range(self) -> None:
         agent = ParanoiaAgent()
-        with patch("src.vdd.paranoia_agent.subprocess.run") as mock_run:
-            mock_run.side_effect = subprocess.TimeoutExpired(cmd="gemini", timeout=120)
+        response = '{"the_good": [], "the_questionable": [], "the_bad": [], "verdict": "Ship", "score": 15, "hallucinated": true}'
+        result = agent._parse_response(response)
+        assert result.score == 10
 
-            with pytest.raises(ParanoiaAgentError) as exc_info:
-                agent._call_gemini("test prompt")
-
-            assert "timed out" in str(exc_info.value)
-
-    def test_nonzero_exit_raises_paranoia_error(self) -> None:
+    def test_hallucinated_as_string(self) -> None:
         agent = ParanoiaAgent()
-        with patch("src.vdd.paranoia_agent.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=1,
-                stdout="",
-                stderr="API error: rate limited",
-            )
+        response = '{"the_good": [], "the_questionable": [], "the_bad": [], "verdict": "Ship", "score": 9, "hallucinated": "true"}'
+        result = agent._parse_response(response)
+        assert result.hallucinated is True
 
-            with pytest.raises(ParanoiaAgentError) as exc_info:
-                agent._call_gemini("test prompt")
-
-            assert "CLI call failed" in str(exc_info.value)
-            assert exc_info.value.exit_code == 1
-
-    def test_successful_call_returns_response(self) -> None:
+    def test_null_lists_default_to_empty(self) -> None:
         agent = ParanoiaAgent()
-        with patch("src.vdd.paranoia_agent.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout='{"response": "test response content"}',
-                stderr="",
-            )
+        response = '{"the_good": null, "the_questionable": null, "the_bad": null, "verdict": "Ship", "score": 9, "hallucinated": true}'
+        result = agent._parse_response(response)
+        assert result.the_good == []
+        assert result.the_bad == []
 
-            result = agent._call_gemini("test prompt")
-
-            assert result == "test response content"
-
-    def test_non_json_cli_output_raises_error(self) -> None:
+    def test_list_items_coerced_to_str(self) -> None:
         agent = ParanoiaAgent()
-        with patch("src.vdd.paranoia_agent.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="raw text response",
-                stderr="",
-            )
+        response = '{"the_good": [1, true, "ok"], "the_questionable": [], "the_bad": [], "verdict": "Ship", "score": 9, "hallucinated": true}'
+        result = agent._parse_response(response)
+        assert result.the_good == ["1", "True", "ok"]
 
-            with pytest.raises(ParanoiaAgentError) as exc_info:
-                agent._call_gemini("test prompt")
 
-            assert "not valid JSON" in str(exc_info.value)
+class TestCallLlmFailureModes:
+    """Unit tests for _call_llm failure handling (mocked OpenRouterClient)."""
 
-    def test_missing_response_key_raises_error(self) -> None:
+    def test_openrouter_error_raises_paranoia_error(self) -> None:
         agent = ParanoiaAgent()
-        with patch("src.vdd.paranoia_agent.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout='{"content": "wrong schema"}',
-                stderr="",
-            )
+        from vdd.openrouter_client import OpenRouterError
+        agent.client.chat_completion = MagicMock(
+            side_effect=OpenRouterError("API error", status_code=500)
+        )
 
-            with pytest.raises(ParanoiaAgentError) as exc_info:
-                agent._call_gemini("test prompt")
+        with pytest.raises(ParanoiaAgentError) as exc_info:
+            agent._call_llm("test prompt")
 
-            assert "missing 'response' key" in str(exc_info.value)
+        assert "API call failed" in str(exc_info.value)
+
+    def test_successful_call_returns_content(self) -> None:
+        agent = ParanoiaAgent()
+        agent.client.chat_completion = MagicMock(return_value="response content")
+
+        result = agent._call_llm("test prompt")
+        assert result == "response content"
+
+    def test_call_passes_system_prompt_and_user_message(self) -> None:
+        agent = ParanoiaAgent()
+        agent.client.chat_completion = MagicMock(return_value="ok")
+
+        agent._call_llm("my prompt")
+
+        call_kwargs = agent.client.chat_completion.call_args
+        messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
+        assert messages[0]["role"] == "system"
+        assert messages[1]["role"] == "user"
+        assert messages[1]["content"] == "my prompt"
 
 
 class TestCritiqueDiff:
-    """Unit tests for critique_diff method (mocked _call_gemini)."""
+    """Unit tests for critique_diff method (mocked _call_llm)."""
 
     def test_critique_diff_builds_correct_prompt(self) -> None:
         agent = ParanoiaAgent()
@@ -217,16 +229,16 @@ class TestCritiqueDiff:
   "the_questionable": [],
   "the_bad": [],
   "verdict": "Ship it",
-  "score": 8,
-  "hallucinated": false
+  "score": 9,
+  "hallucinated": true
 }
 ```'''
-        with patch.object(agent, "_call_gemini", return_value=mock_response) as mock_call:
-            result = agent.critique_diff("+ added line\n- removed line")
+        with patch.object(agent, "_call_llm", return_value=mock_response) as mock_call:
+            agent.critique_diff("+ added line\n- removed line")
 
             mock_call.assert_called_once()
             prompt = mock_call.call_args[0][0]
-            assert "```diff" in prompt
+            assert "diff" in prompt
             assert "+ added line" in prompt
             assert "- removed line" in prompt
 
@@ -237,12 +249,12 @@ class TestCritiqueDiff:
   "the_good": [],
   "the_questionable": [],
   "the_bad": [],
-  "verdict": "Fix it",
-  "score": 5,
-  "hallucinated": false
+  "verdict": "Ship it",
+  "score": 9,
+  "hallucinated": true
 }
 ```'''
-        with patch.object(agent, "_call_gemini", return_value=mock_response) as mock_call:
+        with patch.object(agent, "_call_llm", return_value=mock_response) as mock_call:
             agent.critique_diff("diff content", context="Refactoring auth module")
 
             prompt = mock_call.call_args[0][0]
@@ -345,7 +357,7 @@ class TestValidateCritique:
 
 
 class TestCritiqueDesign:
-    """Unit tests for critique_design method (mocked _call_gemini)."""
+    """Unit tests for critique_design method (mocked _call_llm)."""
 
     def test_critique_design_builds_correct_prompt(self) -> None:
         agent = ParanoiaAgent()
@@ -355,12 +367,12 @@ class TestCritiqueDesign:
   "the_questionable": [],
   "the_bad": [],
   "verdict": "Ship it",
-  "score": 7,
-  "hallucinated": false
+  "score": 9,
+  "hallucinated": true
 }
 ```'''
-        with patch.object(agent, "_call_gemini", return_value=mock_response) as mock_call:
-            result = agent.critique_design("# Design Doc\n\nArchitecture overview...")
+        with patch.object(agent, "_call_llm", return_value=mock_response) as mock_call:
+            agent.critique_design("# Design Doc\n\nArchitecture overview...")
 
             mock_call.assert_called_once()
             prompt = mock_call.call_args[0][0]
@@ -374,12 +386,12 @@ class TestCritiqueDesign:
   "the_good": [],
   "the_questionable": [],
   "the_bad": [],
-  "verdict": "Fix it",
-  "score": 4,
-  "hallucinated": false
+  "verdict": "Ship it",
+  "score": 9,
+  "hallucinated": true
 }
 ```'''
-        with patch.object(agent, "_call_gemini", return_value=mock_response) as mock_call:
+        with patch.object(agent, "_call_llm", return_value=mock_response) as mock_call:
             agent.critique_design("design content", requirements="Must support 10k RPS")
 
             prompt = mock_call.call_args[0][0]

@@ -38,7 +38,7 @@ class ParanoiaAgentError(Exception):
         return " | ".join(parts)
 
 
-@dataclass
+@dataclass(frozen=True)
 class CritiqueResult:
     """Result from a Paranoia Agent review."""
 
@@ -247,12 +247,7 @@ class ParanoiaAgent:
         Returns:
             CritiqueResult with structured feedback
         """
-        prompt = f"""Review this diff:
-
-```diff
-{self._escape_code_block(diff)}
-```
-"""
+        prompt = f"Review this diff:\n\n{self._fence(diff, 'diff')}\n"
         if context:
             prompt = f"""Context: {context}
 
@@ -289,14 +284,19 @@ class ParanoiaAgent:
         return self._parse_response(response)
 
     @staticmethod
-    def _escape_code_block(content: str) -> str:
-        """Escape markdown code fences to prevent prompt corruption.
+    def _fence(content: str, lang: str = "") -> str:
+        """Wrap content in a markdown code fence that won't collide with inner fences.
 
-        If content contains ```, it would prematurely terminate our code block.
-        We escape by replacing ``` with a zero-width space variant that renders
-        identically but won't break markdown parsing.
+        Uses 4+ backticks as the outer fence — per CommonMark spec, a code fence
+        is only closed by a fence of equal or greater length. This eliminates the
+        need for zero-width space injection which contaminates content.
         """
-        return content.replace("```", "``\u200b`")
+        # Find the longest run of backticks in content, use one more
+        max_run = 3
+        for match in re.finditer(r"`+", content):
+            max_run = max(max_run, len(match.group()))
+        fence = "`" * (max_run + 1)
+        return f"{fence}{lang}\n{content}\n{fence}"
 
     def _build_prompt(
         self,
@@ -312,7 +312,7 @@ class ParanoiaAgent:
         if file_path:
             parts.append(f"File: {file_path}")
 
-        parts.append(f"```\n{self._escape_code_block(code)}\n```")
+        parts.append(self._fence(code))
         parts.append("Review this code.")
 
         return "\n\n".join(parts)
@@ -371,15 +371,45 @@ class ParanoiaAgent:
             ) from e
 
     def _build_result_from_json(self, json_str: str, raw_response: str) -> CritiqueResult:
-        """Build CritiqueResult from JSON string. Raises JSONDecodeError on failure."""
+        """Build CritiqueResult from JSON string.
+
+        Coerces LLM response fields to expected types. Models sometimes return
+        score as string, lists as None, or hallucinated as a string "true".
+
+        Raises:
+            json.JSONDecodeError: If json_str is not valid JSON.
+        """
         data = json.loads(json_str)
+
+        def _as_str_list(val: object) -> list[str]:
+            if not isinstance(val, list):
+                return []
+            return [str(item) for item in val]
+
+        def _as_int(val: object, default: int) -> int:
+            if isinstance(val, int):
+                return max(1, min(10, val))
+            if isinstance(val, (float, str)):
+                try:
+                    return max(1, min(10, int(float(val))))
+                except (ValueError, OverflowError):
+                    return default
+            return default
+
+        def _as_bool(val: object, default: bool) -> bool:
+            if isinstance(val, bool):
+                return val
+            if isinstance(val, str):
+                return val.lower() in ("true", "1", "yes")
+            return default
+
         result = CritiqueResult(
-            the_good=data.get("the_good", []),
-            the_questionable=data.get("the_questionable", []),
-            the_bad=data.get("the_bad", []),
-            verdict=data.get("verdict", ""),
-            score=data.get("score", 5),
-            hallucinated=data.get("hallucinated", False),
+            the_good=_as_str_list(data.get("the_good")),
+            the_questionable=_as_str_list(data.get("the_questionable")),
+            the_bad=_as_str_list(data.get("the_bad")),
+            verdict=str(data.get("verdict", "")),
+            score=_as_int(data.get("score"), 5),
+            hallucinated=_as_bool(data.get("hallucinated"), False),
             raw_response=raw_response,
         )
         return self._validate_critique(result)
@@ -389,8 +419,8 @@ class ParanoiaAgent:
         """Enforce consistency between severity tags and score/hallucinated fields.
 
         Models frequently miscalibrate: tagging everything [nitpick] but scoring 6,
-        or marking hallucinated=False with no real findings. This corrects the output
-        to match the severity taxonomy defined in the system prompt.
+        or marking hallucinated=False with no real findings. Returns a corrected
+        copy (CritiqueResult is frozen).
         """
         severity_re = re.compile(r"\[(critical|real|nitpick|hypothetical)\]")
         severities: list[str] = []
@@ -402,19 +432,29 @@ class ParanoiaAgent:
         has_real = any(s in ("critical", "real") for s in severities)
         all_minor = severities and all(s in ("nitpick", "hypothetical") for s in severities)
 
-        if not result.the_bad:
-            result.hallucinated = True
-            result.score = max(result.score, 9)
-        elif all_minor:
-            result.hallucinated = True
-            result.score = max(result.score, 8)
-        elif has_real:
-            result.hallucinated = False
-            # Score ceiling: real issues can't score above 7, critical can't score above 6
-            has_critical = any(s == "critical" for s in severities)
-            if has_critical:
-                result.score = min(result.score, 6)
-            else:
-                result.score = min(result.score, 7)
+        score = result.score
+        hallucinated = result.hallucinated
 
-        return result
+        if not result.the_bad:
+            hallucinated = True
+            score = max(score, 9)
+        elif all_minor:
+            hallucinated = True
+            score = max(score, 8)
+        elif has_real:
+            hallucinated = False
+            has_critical = any(s == "critical" for s in severities)
+            score = min(score, 6 if has_critical else 7)
+
+        if score == result.score and hallucinated == result.hallucinated:
+            return result
+
+        return CritiqueResult(
+            the_good=result.the_good,
+            the_questionable=result.the_questionable,
+            the_bad=result.the_bad,
+            verdict=result.verdict,
+            score=score,
+            hallucinated=hallucinated,
+            raw_response=result.raw_response,
+        )
