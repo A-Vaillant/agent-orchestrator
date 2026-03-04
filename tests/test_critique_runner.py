@@ -73,6 +73,33 @@ class TestExpandPaths:
         assert f in resolved
         assert nested in resolved
 
+    def test_excludes_dotdirs(self, tmp_path: Path) -> None:
+        """Should skip .vdd/, .git/, and other hidden directories."""
+        vdd_dir = tmp_path / ".vdd" / "pipelines"
+        vdd_dir.mkdir(parents=True)
+        (vdd_dir / "state.json").write_text("{}")
+        git_dir = tmp_path / ".git" / "objects"
+        git_dir.mkdir(parents=True)
+        (git_dir / "pack.py").write_text("# git internal")
+        # Legit file should still be found
+        (tmp_path / "real.py").write_text("# real code")
+        resolved, errors = _expand_paths([str(tmp_path)])
+        assert errors == 0
+        names = {p.name for p in resolved}
+        assert "real.py" in names
+        assert "state.json" not in names
+        assert "pack.py" not in names
+
+    def test_excludes_pycache(self, tmp_path: Path) -> None:
+        cache = tmp_path / "__pycache__"
+        cache.mkdir()
+        (cache / "mod.cpython-311.pyc").write_text("bytecode")
+        (tmp_path / "mod.py").write_text("# source")
+        resolved, _ = _expand_paths([str(tmp_path)])
+        names = {p.name for p in resolved}
+        assert "mod.py" in names
+        assert "mod.cpython-311.pyc" not in names
+
     def test_ignores_non_code_extensions(self, tmp_path: Path) -> None:
         (tmp_path / "binary.exe").write_text("not code")
         (tmp_path / "data.csv").write_text("a,b,c")

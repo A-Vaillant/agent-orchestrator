@@ -25,6 +25,10 @@ packages = ["src/vdd"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: tests that call external APIs (skipped by default, run with -m integration)",
+]
 
 [tool.ruff]
 line-length = 88

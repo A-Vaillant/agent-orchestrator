@@ -9,8 +9,9 @@ from src.vdd import ParanoiaAgent
 from src.vdd.paranoia_agent import ParanoiaAgentError
 
 
+@pytest.mark.integration
 class TestParanoiaAgentIntegration:
-    """Integration tests that call the real Gemini CLI."""
+    """Integration tests that call the real OpenRouter API. Skipped by default."""
 
     @pytest.fixture
     def agent(self) -> ParanoiaAgent:

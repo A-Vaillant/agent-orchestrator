@@ -224,7 +224,10 @@ def _expand_paths(raw_paths: list[str]) -> tuple[list[Path], int]:
         elif path.is_dir():
             found = sorted(
                 p for p in path.rglob("*")
-                if p.is_file() and p.suffix in _CODE_EXTENSIONS
+                if p.is_file()
+                and p.suffix in _CODE_EXTENSIONS
+                and not any(part.startswith(".") for part in p.relative_to(path).parts)
+                and "__pycache__" not in p.parts
             )
             if not found:
                 print(f"Warning: no code files found in {path}", file=sys.stderr)
