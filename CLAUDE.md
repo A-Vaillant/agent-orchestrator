@@ -131,15 +131,47 @@ The loop terminates when:
 ## Project Structure
 
 ```
-src/vdd/           - VDD orchestration tools
-  paranoia_agent.py - OpenRouter adversarial reviewer
-chainlink/         - Issue tracker (run `chainlink` commands)
-codescanner/       - Security scanning tools
-docs/              - VDD methodology documentation
+src/vdd/                    - VDD orchestration tools (v0.5.0)
+  __init__.py               - Exports: ParanoiaAgent, ParanoiaAgentError, CritiqueResult
+  paranoia_agent.py         - OpenRouter adversarial reviewer (385 lines)
+                              Core classes: ParanoiaAgent, ParanoiaAgentError, CritiqueResult
+                              SYSTEM_PROMPT defines severity taxonomy & scoring rubric
+                              Methods: critique(), critique_diff(), critique_design()
+                              JSON response parsing with markdown fence extraction
+  critique_runner.py        - CLI entry point (459 lines)
+                              Modes: run_code_review(), run_diff(), run_design()
+                              Token budget management (_check_token_budget, _context_window_for_model)
+                              Path expansion, test discovery (--with-tests)
+                              Output: stdout or markdown file (-o)
+  openrouter_client.py      - httpx-based OpenRouter API client (193 lines)
+                              chat_completion() with timeout, error handling
+                              Context manager support
+  config.py                 - Config loading (113 lines)
+                              API key: OPENROUTER_API_KEY env > ~/.config/vdd/config.toml
+                              Settings: default_model, timeout (validates sk-or- prefix)
+tests/
+  test_critique_runner.py   - CLI tests (806 lines, ~80 test methods)
+  test_paranoia_agent.py    - Agent tests (290 lines, parsing + integration)
+chainlink/                  - Issue tracker (run `chainlink` commands)
+codescanner/                - Security scanning tools
+docs/
+  vdd-overview.md           - VDD framework documentation
+  vdd-method.md             - Method details
+  sarcasmotron-prompt.md    - Adversary persona reference
 ```
 
 ## Dependencies
 
-- OpenRouter API key (`OPENROUTER_API_KEY` or `~/.config/vdd/config.toml`)
+- Only external dep: `httpx>=0.27.0` (dev: `pytest>=8.0`)
+- OpenRouter API key (`OPENROUTER_API_KEY` or `~/.config/vdd/config.toml`, must start with `sk-or-`)
 - `chainlink` binary in PATH
 - Python 3.11+ with uv
+- Entry point: `vdd-critique = "vdd.critique_runner:main"`
+
+## Key Design Patterns
+
+- Severity taxonomy: [critical], [real], [nitpick], [hypothetical] — mandatory on every finding
+- Forced JSON output from LLM with markdown fence extraction fallback
+- Token budget enforcement per model (hard limit at 100%, interactive warning at 50%)
+- Triple-backtick escaping via zero-width space to prevent prompt injection
+- Exit condition: score >= 8 AND hallucinated: true = Zero-Slop

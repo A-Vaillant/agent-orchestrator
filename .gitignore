@@ -8,5 +8,6 @@ codescanner/
 
 # VDD workflow artifacts
 .chainlink/
+.vdd/
 reviews/
 *.review.md

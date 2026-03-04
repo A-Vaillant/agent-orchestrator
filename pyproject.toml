@@ -1,6 +1,6 @@
 [project]
 name = "vdd"
-version = "0.5.0"
+version = "0.6.0"
 description = "Verification-Driven Development orchestration tools"
 readme = "docs/vdd-overview.md"
 requires-python = ">=3.11"
@@ -14,6 +14,7 @@ dev = ["pytest>=8.0"]
 [project.scripts]
 # Console script for global installation via `uv tool install vdd`
 vdd-critique = "vdd.critique_runner:main"
+vdd-orchestrate = "vdd.orchestrate_runner:main"
 
 [build-system]
 requires = ["hatchling"]
