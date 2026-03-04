@@ -306,7 +306,9 @@ class TestMaxIterations:
         for _ in range(3):
             orchestrator.submit(state, {"spec": str(spec_file)})
 
-        assert state.is_converged or state.iteration >= 3
+        assert state.iteration >= 3
+        # Max iterations reached — pipeline should be forced to CONVERGED
+        assert state.current_phase == Phase.CONVERGED
 
 
 class TestStatePersistence:

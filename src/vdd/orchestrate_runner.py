@@ -116,7 +116,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
 
     try:
         result = orchestrator.submit(state, artifacts)
-    except PipelineError as e:
+    except (PipelineError, ParanoiaAgentError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 

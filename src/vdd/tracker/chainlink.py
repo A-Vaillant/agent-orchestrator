@@ -66,12 +66,16 @@ class ChainlinkTracker:
             output = self._run("subissue", parent_id, title)
         else:
             output = self._run(*args)
-        # Expect output like "Created issue #42" or just "42"
+        # Parse issue ID from output. Handles formats like:
+        #   "Created issue #42", "Issue #42 created", "42"
         for word in output.split():
-            cleaned = word.strip("#")
+            cleaned = word.strip("#").strip(".")
             if cleaned.isdigit():
                 return cleaned
-        raise ChainlinkError(f"Could not parse issue ID from: {output}")
+        raise ChainlinkError(
+            f"Could not parse issue ID from chainlink output: {output!r}. "
+            "Expected a numeric ID in the output."
+        )
 
     def update_status(self, issue_id: str, status: str) -> None:
         self._run("update", issue_id, "--status", status)

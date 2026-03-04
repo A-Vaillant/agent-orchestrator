@@ -168,3 +168,26 @@ class TestPipelineState:
     def test_load_missing_raises(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             PipelineState.load(tmp_path, "nonexistent")
+
+    def test_from_json_malformed_raises(self):
+        with pytest.raises(ValueError, match="Invalid pipeline state"):
+            PipelineState.from_json('{"not": "valid state"}')
+
+    def test_from_json_bad_json_raises(self):
+        with pytest.raises(ValueError, match="Invalid pipeline state"):
+            PipelineState.from_json("not json at all")
+
+
+class TestFindingFromDictErrors:
+    def test_missing_key(self):
+        with pytest.raises(ValueError, match="Invalid Finding"):
+            Finding.from_dict({"raw_text": "x"})  # missing severity, category, phase_target
+
+    def test_bad_enum_value(self):
+        with pytest.raises(ValueError, match="Invalid Finding"):
+            Finding.from_dict({
+                "raw_text": "x",
+                "severity": "real",
+                "category": "bogus",
+                "phase_target": "spec_crystallization",
+            })

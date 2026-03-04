@@ -47,6 +47,9 @@ CATEGORY_PHASE_MAP: dict[FindingCategory, Phase] = {
 }
 
 
+_VALID_SEVERITIES = frozenset({"critical", "real", "nitpick", "hypothetical"})
+
+
 @dataclass(frozen=True)
 class Finding:
     """A single classified finding from a critique."""
@@ -55,6 +58,13 @@ class Finding:
     severity: str  # "critical", "real", "nitpick", "hypothetical"
     category: FindingCategory
     phase_target: Phase
+
+    def __post_init__(self) -> None:
+        if self.severity not in _VALID_SEVERITIES:
+            raise ValueError(
+                f"Invalid severity {self.severity!r}, "
+                f"must be one of {sorted(_VALID_SEVERITIES)}"
+            )
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -66,12 +76,15 @@ class Finding:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Finding:
-        return cls(
-            raw_text=data["raw_text"],
-            severity=data["severity"],
-            category=FindingCategory(data["category"]),
-            phase_target=Phase(data["phase_target"]),
-        )
+        try:
+            return cls(
+                raw_text=data["raw_text"],
+                severity=data["severity"],
+                category=FindingCategory(data["category"]),
+                phase_target=Phase(data["phase_target"]),
+            )
+        except (KeyError, ValueError) as e:
+            raise ValueError(f"Invalid Finding data: {e}") from e
 
 
 @dataclass
@@ -101,6 +114,13 @@ class PhaseResult:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PhaseResult:
+        try:
+            return cls._from_dict_inner(data)
+        except (KeyError, ValueError, TypeError) as e:
+            raise ValueError(f"Invalid PhaseResult data: {e}") from e
+
+    @classmethod
+    def _from_dict_inner(cls, data: dict[str, Any]) -> PhaseResult:
         return cls(
             phase=Phase(data["phase"]),
             timestamp=datetime.fromisoformat(data["timestamp"]),
@@ -166,20 +186,27 @@ class PipelineState:
 
     @classmethod
     def from_json(cls, data: str) -> PipelineState:
-        """Deserialize from JSON string."""
-        raw = json.loads(data)
-        return cls(
-            item_id=raw["item_id"],
-            item_title=raw["item_title"],
-            current_phase=Phase(raw["current_phase"]),
-            iteration=raw.get("iteration", 0),
-            phase_history=[PhaseResult.from_dict(r) for r in raw.get("phase_history", [])],
-            workspace=raw.get("workspace", ""),
-            spec_path=raw.get("spec_path"),
-            test_paths=raw.get("test_paths", []),
-            impl_paths=raw.get("impl_paths", []),
-            description=raw.get("description", ""),
-        )
+        """Deserialize from JSON string.
+
+        Raises:
+            ValueError: If required fields are missing or data is malformed.
+        """
+        try:
+            raw = json.loads(data)
+            return cls(
+                item_id=raw["item_id"],
+                item_title=raw["item_title"],
+                current_phase=Phase(raw["current_phase"]),
+                iteration=raw.get("iteration", 0),
+                phase_history=[PhaseResult.from_dict(r) for r in raw.get("phase_history", [])],
+                workspace=raw.get("workspace", ""),
+                spec_path=raw.get("spec_path"),
+                test_paths=raw.get("test_paths", []),
+                impl_paths=raw.get("impl_paths", []),
+                description=raw.get("description", ""),
+            )
+        except (KeyError, ValueError, json.JSONDecodeError) as e:
+            raise ValueError(f"Invalid pipeline state data: {e}") from e
 
     def save(self, base_dir: Path) -> Path:
         """Persist state to .vdd/pipelines/<item_id>.json."""

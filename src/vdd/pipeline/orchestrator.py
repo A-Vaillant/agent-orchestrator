@@ -62,6 +62,7 @@ class PipelineOrchestrator:
         *,
         workspace: Path | str = ".",
         score_threshold: int = 8,
+        spec_threshold: int = 7,
         max_iterations: int = 10,
     ):
         self.tracker = tracker
@@ -69,6 +70,7 @@ class PipelineOrchestrator:
         self.workspace = Path(workspace)
         self.router = FeedbackRouter()
         self.convergence = ConvergenceChecker(score_threshold=score_threshold)
+        self.spec_threshold = spec_threshold
         self.max_iterations = max_iterations
 
     def create_pipeline(
@@ -238,9 +240,16 @@ class PipelineOrchestrator:
         phase = state.current_phase
         result: PhaseResult
 
-        if phase in (Phase.SPEC_CRYSTALLIZATION, Phase.ADVERSARIAL_REFINEMENT,
-                     Phase.FEEDBACK_INTEGRATION):
+        if phase in (Phase.SPEC_CRYSTALLIZATION, Phase.ADVERSARIAL_REFINEMENT):
             result = self._review(state)
+        elif phase == Phase.FEEDBACK_INTEGRATION:
+            # Feedback phase: just record updated artifacts and advance.
+            # The next phase (ADVERSARIAL_REFINEMENT) will run the review.
+            result = PhaseResult(
+                phase=phase,
+                artifacts={k: str(v) for k, v in artifacts.items()},
+                notes="Artifacts updated after feedback. Advancing to re-review.",
+            )
         elif phase == Phase.TEST_FIRST:
             # TDD phase: no review, just record and advance
             result = PhaseResult(
@@ -261,14 +270,17 @@ class PipelineOrchestrator:
     def _review(self, state: PipelineState) -> PhaseResult:
         """Run adversarial review on current artifacts."""
         parts = []
-        if state.spec_path and Path(state.spec_path).exists():
-            parts.append(f"# Specification\n{Path(state.spec_path).read_text()}")
-        for tp in state.test_paths:
-            if Path(tp).exists():
-                parts.append(f"# Tests ({tp})\n{Path(tp).read_text()}")
-        for ip in state.impl_paths:
-            if Path(ip).exists():
-                parts.append(f"# Implementation ({ip})\n{Path(ip).read_text()}")
+        for label, paths in [
+            ("Specification", [state.spec_path] if state.spec_path else []),
+            ("Tests", state.test_paths),
+            ("Implementation", state.impl_paths),
+        ]:
+            for p in paths:
+                try:
+                    content = Path(p).read_text()
+                    parts.append(f"# {label} ({p})\n{content}")
+                except (OSError, UnicodeDecodeError) as e:
+                    raise PipelineError(f"Cannot read artifact {p}: {e}") from e
 
         if not parts:
             raise PipelineError("No artifacts available for review")
@@ -328,7 +340,8 @@ class PipelineOrchestrator:
         current = result.phase
 
         if current == Phase.SPEC_CRYSTALLIZATION:
-            if result.critique_score is not None and result.critique_score >= 7:
+            # Spec gate uses spec_threshold (default 7, lower than convergence)
+            if result.critique_score is not None and result.critique_score >= self.spec_threshold:
                 return Phase.TEST_FIRST
             return Phase.SPEC_CRYSTALLIZATION
 

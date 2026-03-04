@@ -7,6 +7,7 @@ not designed for concurrent multi-process access.
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,13 +34,30 @@ class FileTracker:
         self._data: dict[str, Any] = self._load()
 
     def _load(self) -> dict[str, Any]:
-        if self._path.exists():
+        if not self._path.exists():
+            return {"next_id": 1, "issues": {}}
+        try:
             return json.loads(self._path.read_text())
-        return {"next_id": 1, "issues": {}}
+        except (json.JSONDecodeError, OSError) as e:
+            raise ValueError(
+                f"Corrupt tracker file {self._path}: {e}"
+            ) from e
 
     def _save(self) -> None:
+        """Persist in-memory state to disk.
+
+        Writes to a temporary file first, then renames for atomicity.
+        If the write fails, in-memory state may diverge from disk —
+        the caller gets the OSError and can decide how to handle it.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(self._data, indent=2))
+        tmp = self._path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(self._data, indent=2))
+            tmp.replace(self._path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def create_issue(
         self,
@@ -96,7 +114,7 @@ class FileTracker:
         self._save()
 
     def get_issue(self, issue_id: str) -> dict:
-        return dict(self._get_or_raise(issue_id))
+        return copy.deepcopy(self._get_or_raise(issue_id))
 
     def list_issues(
         self,
