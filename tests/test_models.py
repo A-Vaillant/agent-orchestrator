@@ -156,6 +156,30 @@ class TestPipelineState:
         assert len(restored.phase_history) == 1
         assert restored.phase_history[0].critique_score == 8
 
+    def test_artifact_hashes_roundtrip(self):
+        s = PipelineState(
+            item_id="1",
+            item_title="test",
+            artifact_hashes={"src/x.py": "abc123", "src/y.py": "def456"},
+        )
+        json_str = s.to_json()
+        restored = PipelineState.from_json(json_str)
+        assert restored.artifact_hashes == {"src/x.py": "abc123", "src/y.py": "def456"}
+
+    def test_artifact_hashes_default_empty(self):
+        s = PipelineState(item_id="1", item_title="test")
+        assert s.artifact_hashes == {}
+
+    def test_artifact_hashes_missing_in_json(self):
+        """Backward compat: old JSON without artifact_hashes deserializes fine."""
+        raw = json.dumps({
+            "item_id": "1",
+            "item_title": "test",
+            "current_phase": "spec_crystallization",
+        })
+        s = PipelineState.from_json(raw)
+        assert s.artifact_hashes == {}
+
     def test_save_and_load(self, tmp_path):
         s = PipelineState(item_id="1", item_title="test", workspace=str(tmp_path))
         saved_path = s.save(tmp_path)

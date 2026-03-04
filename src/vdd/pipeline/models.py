@@ -147,6 +147,7 @@ class PipelineState:
     test_paths: list[str] = field(default_factory=list)
     impl_paths: list[str] = field(default_factory=list)
     description: str = ""
+    artifact_hashes: dict[str, str] = field(default_factory=dict)
 
     @property
     def latest_score(self) -> int | None:
@@ -181,6 +182,7 @@ class PipelineState:
             "test_paths": self.test_paths,
             "impl_paths": self.impl_paths,
             "description": self.description,
+            "artifact_hashes": self.artifact_hashes,
         }
         return json.dumps(data, indent=2)
 
@@ -204,6 +206,7 @@ class PipelineState:
                 test_paths=raw.get("test_paths", []),
                 impl_paths=raw.get("impl_paths", []),
                 description=raw.get("description", ""),
+                artifact_hashes=raw.get("artifact_hashes", {}),
             )
         except (KeyError, ValueError, json.JSONDecodeError) as e:
             raise ValueError(f"Invalid pipeline state data: {e}") from e

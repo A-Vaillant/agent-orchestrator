@@ -16,6 +16,7 @@ routing, convergence detection, and tracker integration.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -269,33 +270,23 @@ class PipelineOrchestrator:
 
     def _review(self, state: PipelineState) -> PhaseResult:
         """Run adversarial review on current artifacts."""
-        parts = []
-        for label, paths in [
-            ("Specification", [state.spec_path] if state.spec_path else []),
-            ("Tests", state.test_paths),
-            ("Implementation", state.impl_paths),
-        ]:
-            for p in paths:
-                try:
-                    content = Path(p).read_text()
-                    parts.append(f"# {label} ({p})\n{content}")
-                except (OSError, UnicodeDecodeError) as e:
-                    raise PipelineError(f"Cannot read artifact {p}: {e}") from e
-
-        if not parts:
-            raise PipelineError("No artifacts available for review")
-
-        combined = "\n\n".join(parts)
+        combined = self._build_review_content(state)
+        prior_ctx = self._prior_findings_context(state)
 
         # Use design review for spec-only, full review otherwise
         if state.current_phase == Phase.SPEC_CRYSTALLIZATION and not state.impl_paths:
-            critique = self.reviewer.critique_design(combined)
+            content = combined
+            if prior_ctx:
+                content = f"{prior_ctx}\n\n{combined}"
+            critique = self.reviewer.critique_design(content)
         else:
-            critique = self.reviewer.critique(
-                combined,
-                context=f"VSDD review (phase: {state.current_phase.value}): "
-                "spec fidelity, test quality, code quality, security",
+            context = (
+                f"VSDD review (phase: {state.current_phase.value}): "
+                "spec fidelity, test quality, code quality, security"
             )
+            if prior_ctx:
+                context = f"{context}\n\n{prior_ctx}"
+            critique = self.reviewer.critique(combined, context=context)
 
         findings = self.router.classify_findings(critique)
 
@@ -305,6 +296,40 @@ class PipelineOrchestrator:
             critique_hallucinated=critique.hallucinated,
             critique_raw=critique.raw_response,
             findings=findings,
+        )
+
+    def _prior_findings_context(self, state: PipelineState) -> str | None:
+        """Build context block of previously addressed findings.
+
+        Walks phase_history for results that had findings and were followed
+        by a phase advancement (meaning they were addressed). Deduplicates
+        and returns a prompt fragment telling the reviewer not to re-raise them.
+        """
+        addressed: list[str] = []
+        history = state.phase_history
+        for i, result in enumerate(history):
+            if not result.findings:
+                continue
+            # A result's findings are "addressed" if a later phase result exists
+            # (i.e., the pipeline advanced past this review)
+            if i < len(history) - 1:
+                for f in result.findings:
+                    if f.severity in ("critical", "real"):
+                        # Strip severity tag for cleaner context
+                        text = f.raw_text
+                        for tag in ("[critical]", "[real]"):
+                            text = text.replace(tag, "").strip()
+                        if text and text not in addressed:
+                            addressed.append(text)
+
+        if not addressed:
+            return None
+
+        items = "\n".join(f"- {item}" for item in addressed)
+        return (
+            "Previously raised findings (already addressed — do NOT re-raise these):\n"
+            f"{items}\n"
+            "Find NEW issues only, or confirm the code is clean."
         )
 
     def _advance(self, state: PipelineState, result: PhaseResult) -> PhaseResult:
@@ -374,6 +399,46 @@ class PipelineOrchestrator:
         if "impl" in artifacts:
             val = artifacts["impl"]
             state.impl_paths = [str(val)] if isinstance(val, str) else [str(v) for v in val]
+
+    def _build_review_content(self, state: PipelineState) -> str:
+        """Build review content, sending only changed files in full.
+
+        On first review (no hashes), all files are sent in full.
+        On subsequent reviews, unchanged files get a one-liner summary.
+        Updates state.artifact_hashes after building content.
+        """
+        parts: list[str] = []
+        new_hashes: dict[str, str] = {}
+
+        for label, paths in [
+            ("Specification", [state.spec_path] if state.spec_path else []),
+            ("Tests", state.test_paths),
+            ("Implementation", state.impl_paths),
+        ]:
+            for p in paths:
+                try:
+                    content = Path(p).read_text()
+                except (OSError, UnicodeDecodeError) as e:
+                    raise PipelineError(f"Cannot read artifact {p}: {e}") from e
+
+                file_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
+                new_hashes[p] = file_hash
+                old_hash = state.artifact_hashes.get(p)
+
+                if old_hash and old_hash == file_hash:
+                    line_count = content.count("\n") + 1
+                    parts.append(
+                        f"# {label} ({p}) — unchanged since last review, "
+                        f"{line_count} lines"
+                    )
+                else:
+                    parts.append(f"# {label} ({p})\n{content}")
+
+        if not parts:
+            raise PipelineError("No artifacts available for review")
+
+        state.artifact_hashes = new_hashes
+        return "\n\n".join(parts)
 
     def _latest_actionable_findings(self, state: PipelineState) -> list[Finding]:
         """Get actionable findings from the most recent critique."""

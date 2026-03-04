@@ -373,7 +373,7 @@ class ParanoiaAgent:
     def _build_result_from_json(self, json_str: str, raw_response: str) -> CritiqueResult:
         """Build CritiqueResult from JSON string. Raises JSONDecodeError on failure."""
         data = json.loads(json_str)
-        return CritiqueResult(
+        result = CritiqueResult(
             the_good=data.get("the_good", []),
             the_questionable=data.get("the_questionable", []),
             the_bad=data.get("the_bad", []),
@@ -382,3 +382,39 @@ class ParanoiaAgent:
             hallucinated=data.get("hallucinated", False),
             raw_response=raw_response,
         )
+        return self._validate_critique(result)
+
+    @staticmethod
+    def _validate_critique(result: CritiqueResult) -> CritiqueResult:
+        """Enforce consistency between severity tags and score/hallucinated fields.
+
+        Models frequently miscalibrate: tagging everything [nitpick] but scoring 6,
+        or marking hallucinated=False with no real findings. This corrects the output
+        to match the severity taxonomy defined in the system prompt.
+        """
+        severity_re = re.compile(r"\[(critical|real|nitpick|hypothetical)\]")
+        severities: list[str] = []
+        for item in result.the_bad:
+            match = severity_re.search(item)
+            if match:
+                severities.append(match.group(1))
+
+        has_real = any(s in ("critical", "real") for s in severities)
+        all_minor = severities and all(s in ("nitpick", "hypothetical") for s in severities)
+
+        if not result.the_bad:
+            result.hallucinated = True
+            result.score = max(result.score, 9)
+        elif all_minor:
+            result.hallucinated = True
+            result.score = max(result.score, 8)
+        elif has_real:
+            result.hallucinated = False
+            # Score ceiling: real issues can't score above 7, critical can't score above 6
+            has_critical = any(s == "critical" for s in severities)
+            if has_critical:
+                result.score = min(result.score, 6)
+            else:
+                result.score = min(result.score, 7)
+
+        return result

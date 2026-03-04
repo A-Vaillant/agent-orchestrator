@@ -100,7 +100,9 @@ class TestParanoiaAgentParsing:
         result = agent._parse_response(response)
 
         assert result.the_good == ["Direct JSON"]
-        assert result.score == 8
+        # Empty the_bad → validation forces score >= 9 and hallucinated=True
+        assert result.score >= 9
+        assert result.hallucinated is True
 
     def test_parse_malformed_json_raises_error(self) -> None:
         agent = ParanoiaAgent()
@@ -245,6 +247,101 @@ class TestCritiqueDiff:
 
             prompt = mock_call.call_args[0][0]
             assert "Refactoring auth module" in prompt
+
+
+class TestValidateCritique:
+    """Tests for _validate_critique severity post-validation."""
+
+    def _make_result(self, the_bad, score, hallucinated):
+        from src.vdd.paranoia_agent import CritiqueResult
+        return CritiqueResult(
+            the_good=["ok"],
+            the_questionable=[],
+            the_bad=the_bad,
+            verdict="test",
+            score=score,
+            hallucinated=hallucinated,
+            raw_response="raw",
+        )
+
+    def test_empty_bad_forces_hallucinated_and_floor_9(self):
+        agent = ParanoiaAgent()
+        result = agent._validate_critique(
+            self._make_result([], 5, False)
+        )
+        assert result.hallucinated is True
+        assert result.score >= 9
+
+    def test_all_nitpick_forces_hallucinated_and_floor_8(self):
+        agent = ParanoiaAgent()
+        result = agent._validate_critique(
+            self._make_result(
+                ["[nitpick] minor style", "[hypothetical] exotic edge case"],
+                6, False,
+            )
+        )
+        assert result.hallucinated is True
+        assert result.score >= 8
+
+    def test_real_finding_forces_not_hallucinated(self):
+        agent = ParanoiaAgent()
+        result = agent._validate_critique(
+            self._make_result(
+                ["[real] missing validation", "[nitpick] naming"],
+                9, True,
+            )
+        )
+        assert result.hallucinated is False
+        assert result.score <= 7
+
+    def test_critical_finding_caps_score_at_6(self):
+        agent = ParanoiaAgent()
+        result = agent._validate_critique(
+            self._make_result(
+                ["[critical] SQL injection"],
+                8, True,
+            )
+        )
+        assert result.hallucinated is False
+        assert result.score <= 6
+
+    def test_consistent_result_unchanged(self):
+        """A result that's already consistent should not be altered."""
+        agent = ParanoiaAgent()
+        result = agent._validate_critique(
+            self._make_result(
+                ["[real] logic error"],
+                6, False,
+            )
+        )
+        assert result.hallucinated is False
+        assert result.score == 6
+
+    def test_nitpick_only_already_high_score_stays(self):
+        agent = ParanoiaAgent()
+        result = agent._validate_critique(
+            self._make_result(
+                ["[nitpick] could rename var"],
+                9, True,
+            )
+        )
+        assert result.hallucinated is True
+        assert result.score == 9
+
+    def test_validation_integrated_in_parse(self):
+        """_parse_response should apply validation automatically."""
+        agent = ParanoiaAgent()
+        response = '''{
+  "the_good": ["ok"],
+  "the_questionable": [],
+  "the_bad": ["[nitpick] minor thing"],
+  "verdict": "Fix it",
+  "score": 5,
+  "hallucinated": false
+}'''
+        result = agent._parse_response(response)
+        assert result.hallucinated is True
+        assert result.score >= 8
 
 
 class TestCritiqueDesign:

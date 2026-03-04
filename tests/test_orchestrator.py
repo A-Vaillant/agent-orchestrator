@@ -311,6 +311,158 @@ class TestMaxIterations:
         assert state.current_phase == Phase.CONVERGED
 
 
+class TestPriorFindingsContext:
+    """Tests for _prior_findings_context injection."""
+
+    def test_no_history_returns_none(self, orchestrator, workspace):
+        state = orchestrator.create_pipeline("Test")
+        assert orchestrator._prior_findings_context(state) is None
+
+    def test_addressed_findings_included(self, orchestrator, workspace, reviewer):
+        from vdd.pipeline.models import Finding, FindingCategory, PhaseResult
+
+        impl_file = workspace / "x.py"
+        impl_file.write_text("def x(): pass")
+        state = orchestrator.create_pipeline(
+            "Test", start_phase=Phase.ADVERSARIAL_REFINEMENT,
+            impl_paths=[str(impl_file)],
+        )
+
+        # Simulate: review found issue → feedback → fix → re-review
+        state.phase_history.append(PhaseResult(
+            phase=Phase.ADVERSARIAL_REFINEMENT,
+            critique_score=5,
+            findings=[Finding(
+                raw_text="[real] missing input validation",
+                severity="real",
+                category=FindingCategory.IMPL,
+                phase_target=Phase.ADVERSARIAL_REFINEMENT,
+            )],
+        ))
+        # A subsequent result means the finding was addressed
+        state.phase_history.append(PhaseResult(
+            phase=Phase.FEEDBACK_INTEGRATION,
+            notes="Fixed",
+        ))
+
+        ctx = orchestrator._prior_findings_context(state)
+        assert ctx is not None
+        assert "missing input validation" in ctx
+        assert "do NOT re-raise" in ctx
+
+    def test_unaddressed_findings_excluded(self, orchestrator, workspace):
+        from vdd.pipeline.models import Finding, FindingCategory, PhaseResult
+
+        state = orchestrator.create_pipeline("Test")
+        # Only one result (the latest) — not yet addressed
+        state.phase_history.append(PhaseResult(
+            phase=Phase.ADVERSARIAL_REFINEMENT,
+            critique_score=5,
+            findings=[Finding(
+                raw_text="[real] bug here",
+                severity="real",
+                category=FindingCategory.IMPL,
+                phase_target=Phase.ADVERSARIAL_REFINEMENT,
+            )],
+        ))
+
+        assert orchestrator._prior_findings_context(state) is None
+
+    def test_prior_context_passed_to_critique(self, orchestrator, reviewer, workspace):
+        from vdd.pipeline.models import Finding, FindingCategory, PhaseResult
+
+        impl_file = workspace / "x.py"
+        impl_file.write_text("def x(): return 1")
+        state = orchestrator.create_pipeline(
+            "Test", start_phase=Phase.ADVERSARIAL_REFINEMENT,
+            impl_paths=[str(impl_file)],
+        )
+
+        # Seed history with an addressed finding
+        state.phase_history.append(PhaseResult(
+            phase=Phase.ADVERSARIAL_REFINEMENT,
+            critique_score=5,
+            findings=[Finding(
+                raw_text="[real] old bug",
+                severity="real",
+                category=FindingCategory.IMPL,
+                phase_target=Phase.ADVERSARIAL_REFINEMENT,
+            )],
+        ))
+        state.phase_history.append(PhaseResult(
+            phase=Phase.FEEDBACK_INTEGRATION, notes="Fixed",
+        ))
+
+        reviewer.critique.return_value = _mock_critique(score=9, hallucinated=True)
+        orchestrator.submit(state)
+
+        # Verify context kwarg includes prior findings
+        call_kwargs = reviewer.critique.call_args
+        context_arg = call_kwargs.kwargs.get("context") or call_kwargs[1].get("context", "")
+        assert "old bug" in context_arg
+
+
+class TestDiffAwareReview:
+    """Tests for _build_review_content hash-based diffing."""
+
+    def test_first_review_sends_full_content(self, orchestrator, workspace):
+        impl_file = workspace / "x.py"
+        impl_file.write_text("def x(): return 1")
+        state = orchestrator.create_pipeline(
+            "Test", start_phase=Phase.ADVERSARIAL_REFINEMENT,
+            impl_paths=[str(impl_file)],
+        )
+
+        content = orchestrator._build_review_content(state)
+        assert "def x(): return 1" in content
+        assert str(impl_file) in state.artifact_hashes
+
+    def test_unchanged_file_gets_summary(self, orchestrator, workspace):
+        impl_file = workspace / "x.py"
+        impl_file.write_text("def x(): return 1")
+        state = orchestrator.create_pipeline(
+            "Test", start_phase=Phase.ADVERSARIAL_REFINEMENT,
+            impl_paths=[str(impl_file)],
+        )
+
+        # First call populates hashes
+        orchestrator._build_review_content(state)
+
+        # Second call — file unchanged
+        content = orchestrator._build_review_content(state)
+        assert "unchanged since last review" in content
+        assert "def x(): return 1" not in content
+
+    def test_changed_file_sends_full_content(self, orchestrator, workspace):
+        impl_file = workspace / "x.py"
+        impl_file.write_text("def x(): return 1")
+        state = orchestrator.create_pipeline(
+            "Test", start_phase=Phase.ADVERSARIAL_REFINEMENT,
+            impl_paths=[str(impl_file)],
+        )
+
+        orchestrator._build_review_content(state)
+
+        # Modify file
+        impl_file.write_text("def x(): return 2  # fixed")
+        content = orchestrator._build_review_content(state)
+        assert "def x(): return 2" in content
+        assert "unchanged" not in content
+
+    def test_hashes_updated_after_build(self, orchestrator, workspace):
+        import hashlib
+        impl_file = workspace / "x.py"
+        impl_file.write_text("content_v1")
+        state = orchestrator.create_pipeline(
+            "Test", start_phase=Phase.ADVERSARIAL_REFINEMENT,
+            impl_paths=[str(impl_file)],
+        )
+
+        orchestrator._build_review_content(state)
+        expected = hashlib.sha256(b"content_v1").hexdigest()[:16]
+        assert state.artifact_hashes[str(impl_file)] == expected
+
+
 class TestStatePersistence:
     def test_state_survives_across_submissions(self, orchestrator, workspace, reviewer):
         reviewer.critique_design.return_value = _mock_critique(score=8)
