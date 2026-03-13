@@ -39,6 +39,13 @@ vdd-critique src/foo.py -o reviews/foo.review.md
 
 # Override model
 vdd-critique src/foo.py --model anthropic/claude-sonnet-4-6
+
+# Pick model by weight (quality or cost)
+vdd-critique src/foo.py --weight quality
+
+# Add referee verification (second model double-checks findings)
+vdd-critique src/foo.py --referee
+vdd-critique src/foo.py --referee --referee-model anthropic/claude-sonnet-4-6
 ```
 
 #### Programmatic API
@@ -46,7 +53,7 @@ vdd-critique src/foo.py --model anthropic/claude-sonnet-4-6
 ```python
 from pathlib import Path
 import subprocess
-from src.vdd import ParanoiaAgent, ParanoiaAgentError
+from vdd import ParanoiaAgent, ParanoiaAgentError
 
 agent = ParanoiaAgent()
 
@@ -58,11 +65,10 @@ try:
         file_path=str(code_path),
         context='Optional context'
     )
-    print(result.raw_response)
     print(f'Score: {result.score}/10')
     print(f'Hallucinated: {result.hallucinated}')
-except FileNotFoundError as e:
-    print(f"Error: {e}")
+    for item in result.the_bad:
+        print(f'  - {item}')
 except ParanoiaAgentError as e:
     print(f"Critique failed: {e}")
 
@@ -70,8 +76,6 @@ except ParanoiaAgentError as e:
 proc = subprocess.run(['git', 'diff'], capture_output=True, text=True)
 if proc.returncode == 0 and proc.stdout.strip():
     result = agent.critique_diff(proc.stdout, context='Description of changes')
-else:
-    print("No diff available or git command failed")
 
 # Review a design
 design_path = Path('docs/architecture.md')
@@ -80,6 +84,65 @@ if design_path.exists():
         design_path.read_text(),
         requirements='Original requirements'
     )
+```
+
+#### Adding a referee
+
+The referee is opt-in. Bolt it onto any critique call — it takes the result, asks a second model to verify findings, and returns a corrected result:
+
+```python
+from pathlib import Path
+from vdd import ParanoiaAgent, Referee
+
+agent = ParanoiaAgent()
+paths = [Path('src/foo.py'), Path('src/bar.py')]
+
+# 1. Run the critique as normal
+combined = "\n\n".join(f"# {p}\n{p.read_text()}" for p in paths)
+result = agent.critique(combined, context='Auth module')
+
+# 2. If there are findings, let the referee verify them
+if result.the_bad:
+    referee = Referee(model='anthropic/claude-sonnet-4-6')
+
+    # Build file manifest (path -> line count)
+    manifest = {str(p): len(p.read_text().splitlines()) for p in paths}
+
+    # read_fn: referee requests specific line ranges, you serve them
+    def read_fn(path: str, start: int, end: int) -> str:
+        lines = Path(path).read_text().splitlines()
+        return '\n'.join(lines[max(0, start - 1):end])
+
+    verdict = referee.verify(result, manifest, read_fn)
+    result = referee.apply_to_critique(result, verdict)
+
+    # verdict.dismissed  — findings the referee rejected
+    # verdict.adjusted   — findings with changed severity
+    # verdict.confirmed  — findings the referee agreed with
+
+print(f'Final score: {result.score}/10')
+```
+
+The referee never sees full source — only the critique text, a file manifest, and whatever specific code regions it requests. If it doesn't need to see code (findings are obviously hallucinated), it returns a verdict immediately.
+
+#### Model registry
+
+```python
+from vdd import ModelRegistry
+
+registry = ModelRegistry()  # loads builtins + ~/.config/vdd/models.toml
+
+# Pick a model by strategy
+model_id = registry.select_by_weight('quality')  # best quality tier
+model_id = registry.select_by_weight('cost')     # cheapest (needs pricing data)
+
+# Look up metadata
+entry = registry.get('google/gemini-2.0-flash')
+if entry:
+    print(f'{entry.model_id}: {entry.context_window} tokens, tier {entry.quality_tier}')
+
+# Use with ParanoiaAgent
+agent = ParanoiaAgent(model=registry.select_by_weight('quality'))
 ```
 
 ### Using Chainlink
@@ -131,47 +194,45 @@ The loop terminates when:
 ## Project Structure
 
 ```
-src/vdd/                    - VDD orchestration tools (v0.5.0)
-  __init__.py               - Exports: ParanoiaAgent, ParanoiaAgentError, CritiqueResult
-  paranoia_agent.py         - OpenRouter adversarial reviewer (385 lines)
-                              Core classes: ParanoiaAgent, ParanoiaAgentError, CritiqueResult
-                              SYSTEM_PROMPT defines severity taxonomy & scoring rubric
-                              Methods: critique(), critique_diff(), critique_design()
-                              JSON response parsing with markdown fence extraction
-  critique_runner.py        - CLI entry point (459 lines)
-                              Modes: run_code_review(), run_diff(), run_design()
-                              Token budget management (_check_token_budget, _context_window_for_model)
-                              Path expansion, test discovery (--with-tests)
-                              Output: stdout or markdown file (-o)
-  openrouter_client.py      - httpx-based OpenRouter API client (193 lines)
-                              chat_completion() with timeout, error handling
-                              Context manager support
-  config.py                 - Config loading (113 lines)
-                              API key: OPENROUTER_API_KEY env > ~/.config/vdd/config.toml
-                              Settings: default_model, timeout (validates sk-or- prefix)
-tests/
-  test_critique_runner.py   - CLI tests (806 lines, ~80 test methods)
-  test_paranoia_agent.py    - Agent tests (290 lines, parsing + integration)
-chainlink/                  - Issue tracker (run `chainlink` commands)
-codescanner/                - Security scanning tools
-docs/
-  vdd-overview.md           - VDD framework documentation
-  vdd-method.md             - Method details
-  sarcasmotron-prompt.md    - Adversary persona reference
+src/vdd/                    - VDD orchestration tools
+  __init__.py               - Exports: ParanoiaAgent, Referee, ModelRegistry, CritiqueResult, etc.
+  paranoia_agent.py         - Adversarial reviewer: critique(), critique_diff(), critique_design()
+                              SYSTEM_PROMPT with severity taxonomy, scoring rubric, location metadata
+                              _validate_critique() enforces score/tag consistency
+  critique_runner.py        - CLI entry point (vdd-critique)
+                              --weight, --referee, --referee-model, --with-tests
+                              Token budget management via ModelRegistry
+  model_registry.py         - ModelEntry metadata, weight-based selection (quality/cost)
+                              14 builtin models, optional ~/.config/vdd/models.toml overlay
+  referee.py                - Referee verification with RLM-style selective code access
+                              Multi-turn: sees critique + manifest, requests code regions
+                              apply_to_critique() removes/adjusts findings, re-validates
+  telemetry.py              - SQLite-backed critique telemetry (scores, tokens, timings)
+  openrouter_client.py      - httpx-based OpenRouter API client
+  config.py                 - Config: API key, default_model, referee_model, timeout
+  pipeline/                 - VSDD state machine (orchestrator, convergence, feedback)
+  tracker/                  - Issue tracking (chainlink CLI, file-backed)
+  builder/                  - Builder protocol + OpenRouter implementation
+tests/                      - pytest suite (240 tests)
+docs/                       - VDD methodology notes
 ```
 
 ## Dependencies
 
-- Only external dep: `httpx>=0.27.0` (dev: `pytest>=8.0`)
+- External deps: `httpx>=0.27.0`, `click>=8.1` (dev: `pytest>=8.0`)
 - OpenRouter API key (`OPENROUTER_API_KEY` or `~/.config/vdd/config.toml`, must start with `sk-or-`)
 - `chainlink` binary in PATH
 - Python 3.11+ with uv
-- Entry point: `vdd-critique = "vdd.critique_runner:main"`
+- Entry points: `vdd-critique`, `vdd-orchestrate`
 
 ## Key Design Patterns
 
 - Severity taxonomy: [critical], [real], [nitpick], [hypothetical] — mandatory on every finding
+- Location metadata mandatory on findings: `[severity] description (file.py:42, in func_name)`
+- Severity post-validation: _validate_critique() enforces score/tag consistency mechanically
 - Forced JSON output from LLM with markdown fence extraction fallback
-- Token budget enforcement per model (hard limit at 100%, interactive warning at 50%)
-- Triple-backtick escaping via zero-width space to prevent prompt injection
+- Token budget enforcement per model via ModelRegistry (hard limit at 100%, interactive warning at 50%)
+- Dynamic backtick fencing (CommonMark spec) to prevent prompt injection
+- Model registry: weight-based selection (quality/cost), user TOML overlay for pricing
+- Referee: multi-turn RLM-style verification — sees findings + manifest, requests code regions
 - Exit condition: score >= 8 AND hallucinated: true = Zero-Slop

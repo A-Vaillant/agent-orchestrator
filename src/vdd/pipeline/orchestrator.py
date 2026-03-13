@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from vdd.paranoia_agent import ParanoiaAgent
+from vdd.referee import Referee
 from vdd.tracker.protocol import TrackerProtocol
 
 from .convergence import ConvergenceChecker
@@ -61,6 +62,7 @@ class PipelineOrchestrator:
         tracker: TrackerProtocol,
         reviewer: ParanoiaAgent | None = None,
         *,
+        referee: Referee | None = None,
         workspace: Path | str = ".",
         score_threshold: int = 8,
         spec_threshold: int = 7,
@@ -68,6 +70,7 @@ class PipelineOrchestrator:
     ):
         self.tracker = tracker
         self.reviewer = reviewer or ParanoiaAgent()
+        self.referee = referee
         self.workspace = Path(workspace)
         self.router = FeedbackRouter()
         self.convergence = ConvergenceChecker(score_threshold=score_threshold)
@@ -287,6 +290,26 @@ class PipelineOrchestrator:
             if prior_ctx:
                 context = f"{context}\n\n{prior_ctx}"
             critique = self.reviewer.critique(combined, context=context)
+
+        # Optional referee verification
+        if self.referee and critique.the_bad:
+            all_paths = (state.impl_paths or []) + (state.test_paths or [])
+            if state.spec_path:
+                all_paths = [state.spec_path] + all_paths
+            manifest: dict[str, int] = {}
+            for p in all_paths:
+                path = self.workspace / p
+                try:
+                    manifest[p] = len(path.read_text(encoding="utf-8").splitlines())
+                except OSError:
+                    manifest[p] = 0
+
+            def read_fn(fpath: str, start: int, end: int) -> str:
+                lines = (self.workspace / fpath).read_text(encoding="utf-8").splitlines()
+                return "\n".join(lines[max(0, start - 1):end])
+
+            verdict = self.referee.verify(critique, manifest, read_fn)
+            critique = self.referee.apply_to_critique(critique, verdict)
 
         findings = self.router.classify_findings(critique)
 

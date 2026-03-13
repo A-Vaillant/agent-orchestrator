@@ -94,6 +94,13 @@ SEVERITY INTEGRITY RULES — read carefully:
 
 Do NOT inflate severity. Be precise. Your credibility depends on honest classification.
 
+## Location metadata (MANDATORY)
+
+Every finding in the_bad and the_questionable MUST include location when reviewing
+code (not diffs or designs). Format: `[severity] description (file.py:42, in func_name)`
+Include file path, line number or range, and function/class name when available.
+Findings without location metadata are less actionable and may be dismissed.
+
 ## Scoring rubric
 
 Your score MUST reflect the actual severity distribution of your findings:

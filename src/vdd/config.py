@@ -91,6 +91,16 @@ def get_default_model() -> str | None:
     return config.get("openrouter", {}).get("default_model")
 
 
+def get_referee_model() -> str | None:
+    """Get referee model from config file.
+
+    Returns:
+        Model name, or None if not configured.
+    """
+    config = load_config()
+    return config.get("openrouter", {}).get("referee_model")
+
+
 def get_timeout() -> int:
     """Get timeout from config file, or use default.
 

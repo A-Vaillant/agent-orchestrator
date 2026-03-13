@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+import logging
+import time
+from dataclasses import dataclass, field
+
 import httpx
+
+logger = logging.getLogger("vdd")
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    """Timing record for a single API call."""
+
+    model: str
+    duration_s: float
+    input_chars: int   # total chars in messages (rough proxy for tokens)
+    output_chars: int  # chars in response content
 
 
 class OpenRouterError(Exception):
@@ -49,6 +65,7 @@ class OpenRouterClient:
 
         self._api_key = api_key
         self.timeout = timeout
+        self.call_log: list[CallRecord] = []
         # Reuse HTTP client for connection pooling
         self._client = httpx.Client(timeout=timeout)
 
@@ -112,6 +129,9 @@ class OpenRouterClient:
             "messages": messages,
         }
 
+        input_chars = sum(len(m.get("content", "")) for m in messages)
+        t0 = time.monotonic()
+
         try:
             response = self._client.post(
                 self.API_URL,
@@ -143,13 +163,28 @@ class OpenRouterClient:
 
         # Extract content from response
         try:
-            return data["choices"][0]["message"]["content"]
+            content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError) as e:
             raise OpenRouterError(
                 f"Unexpected response structure: {e}",
                 status_code=response.status_code,
                 response_body=response.text[:500],
             ) from e
+
+        duration = time.monotonic() - t0
+        record = CallRecord(
+            model=model.strip(),
+            duration_s=round(duration, 2),
+            input_chars=input_chars,
+            output_chars=len(content),
+        )
+        self.call_log.append(record)
+        logger.debug(
+            "api_call model=%s duration=%.2fs input_chars=%d output_chars=%d",
+            record.model, record.duration_s, record.input_chars, record.output_chars,
+        )
+
+        return content
 
     def _handle_error_response(self, response: httpx.Response) -> None:
         """Handle HTTP error responses with helpful messages.

@@ -11,3 +11,5 @@ codescanner/
 .vdd/
 reviews/
 *.review.md
+.claude/
+.letta/

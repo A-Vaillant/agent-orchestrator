@@ -58,9 +58,60 @@ vdd-critique --design docs/architecture.md -r "must handle 10k rps"
 vdd-critique src/foo.py -c "implements auth per RFC 7519"
 vdd-critique src/foo.py -o reviews/foo.review.md
 vdd-critique src/foo.py --model anthropic/claude-sonnet-4-6
+
+# Pick a model by weight instead of by name
+vdd-critique src/foo.py --weight quality   # best model in the registry
+vdd-critique src/foo.py --weight cost      # cheapest (needs pricing in config)
+
+# Run a referee to verify the critic's findings
+vdd-critique src/foo.py --referee
+vdd-critique src/foo.py --referee --referee-model anthropic/claude-sonnet-4-6
 ```
 
 Token budget is enforced per-model: warns interactively at 50% of the model's context window, hard-aborts at 100%.
+
+## Model registry
+
+Instead of picking a model by name every time, you can ask for one by priority:
+
+- `--weight quality` — picks the highest-quality model in the registry (tier 1, fastest latency as tiebreaker)
+- `--weight cost` — picks the cheapest model (requires pricing data)
+
+`--model` always wins over `--weight`.
+
+The registry ships with 14 builtin models (Gemini, Claude, OpenAI) but no pricing data. To add pricing or custom models, create `~/.config/vdd/models.toml`:
+
+```toml
+# Override an existing model (adds pricing, keeps other fields)
+[models."google/gemini-2.0-flash"]
+cost_input = 0.15
+cost_output = 0.60
+
+# Add a new model
+[models."custom/my-fine-tune"]
+context_window = 32000
+quality_tier = 2
+latency_class = "fast"
+cost_input = 0.50
+cost_output = 1.50
+```
+
+Quality tiers: 1 = best, 2 = good, 3 = fast. Latency classes: `"fast"`, `"medium"`, `"slow"`.
+
+## Referee
+
+The referee is a second model that double-checks the critic's work. It never sees the full source code — it gets the critique and a file manifest (paths + line counts), then requests specific code regions to verify findings. This is a simplified version of the [RLM pattern](https://arxiv.org/abs/2512.24601): data stays external, the model pulls in only what it needs.
+
+The flow:
+1. Critic reviews your code, produces findings
+2. Referee sees findings + file manifest, requests code regions it wants to inspect
+3. Referee confirms, dismisses, or adjusts each finding
+4. Dismissed findings are removed, adjusted findings get new severity tags
+5. Severity validation re-runs on the modified result
+
+Use `--referee` to enable with the default referee model (`anthropic/claude-sonnet-4-6`, or set `referee_model` in config). Use `--referee-model` to specify a different one.
+
+Both flags are optional — if you don't use them, nothing changes.
 
 ## The loop
 
@@ -80,10 +131,11 @@ implement → vdd-critique → address The Bad → repeat
 [openrouter]
 api_key = "sk-or-..."
 default_model = "google/gemini-3.1-flash-lite-preview"
+referee_model = "anthropic/claude-sonnet-4-6"  # optional
 timeout = 120
 ```
 
-Any model on OpenRouter works. Context window limits are known for Gemini, Claude, and OpenAI families; unknown models fall back to a conservative 100k token limit.
+Any model on OpenRouter works. Context window limits are known for Gemini, Claude, and OpenAI families; unknown models fall back to a conservative 100k token limit. See [Model registry](#model-registry) for per-model pricing and custom models.
 
 ## Pipeline orchestrator
 
@@ -107,6 +159,7 @@ The orchestrator drives a state machine: spec crystallization → test-first →
 - **Severity post-validation** — corrects LLM score/hallucinated miscalibration against severity tags
 - **Prior findings context** — injects addressed findings into prompts to prevent re-raising
 - **Diff-aware review** — hashes artifacts, sends only changed files in subsequent rounds
+- **Optional referee** — pass `referee=Referee(model="...")` to verify findings before routing
 
 ## Severity taxonomy
 
@@ -127,6 +180,9 @@ Score is mechanically validated against tags — models can't score 6 with only 
 src/vdd/
   paranoia_agent.py      — core reviewer, severity validation, structured output
   critique_runner.py     — CLI entry point (vdd-critique)
+  model_registry.py      — model metadata, weight-based selection, TOML overlay
+  referee.py             — referee verification with RLM-style selective code access
+  telemetry.py           — SQLite-backed critique telemetry (scores, tokens, timings)
   openrouter_client.py   — HTTP client for OpenRouter API
   config.py              — config file + env var loading
   pipeline/
@@ -139,7 +195,7 @@ src/vdd/
     file_tracker.py      — JSON file-backed tracker
     chainlink.py         — chainlink CLI wrapper
 docs/                    — VDD methodology notes
-tests/                   — pytest suite (191 tests)
+tests/                   — pytest suite (240 tests)
 ```
 
 ## Running tests
